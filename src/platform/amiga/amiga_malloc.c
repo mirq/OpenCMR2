@@ -5,26 +5,33 @@
  * libnix keeps the heap as a list of exec MemHeaders and serves each call with
  * exec's first-fit Allocate(); free() walks the list to find the block's
  * header. newlib on WarpOS calls powerpc.library's AllocVecPPC and FreeVecPPC
- * for every block, with the same kind of walk: the 35-65 KB sound copies the
- * game makes whenever an engine sound restarts took 4-14 ms a pair in a stage.
+ * for every block. Both are slow on the game's heap (the 35-65 KB sound copies
+ * an engine sound makes on every restart took 4-14 ms a pair in a stage), and
+ * on WarpOS AllocVecPPC also coordinates with the 68k side: on the reference
+ * A4000 it sometimes never returned (the game task slept on SIGF_SINGLE with
+ * 22 MB of PPC memory free), freezing the game at random, most often while a
+ * stage loaded.
  *
- * Here:
+ * So the system is asked for memory in chunks of CHUNK_BYTES, and most
+ * requests are served from them:
  * - up to 8 KB, size classes (fixed steps up to 256, then four per power of
  *   two), each with a free list: malloc and free are O(1). Blocks are carved
- *   from slabs of 64 KB (256 KB for the large classes) and go back to their
- *   class's list, never to the system, until the program ends;
- * - up to 1 MB, a system allocation of its own, rounded up to one of four
- *   sizes per power of two. A freed block is kept on its class's list while
- *   the kept blocks stay within MEDIUM_CAP, so a block of a size the game asks
- *   for again costs no system call;
- * - above 1 MB, a system allocation of its own, returned when freed.
- * The longword before every block names its kind and class. When the system
- * has no memory the kept medium blocks are returned to it first.
+ *   from slabs of 64 KB (256 KB for the large classes), and go back to their
+ *   class's list, never to the chunks;
+ * - up to OWN_MAX, and the slabs themselves, a boundary-tag allocator inside
+ *   the chunks: free blocks merge with free neighbours and sit in bins of four
+ *   per power of two, found through a bitmap;
+ * - above OWN_MAX, a system block of its own each, as newlib did.
+ * Memory goes back as soon as it can: a block of its own when it is freed, a
+ * chunk when it is wholly free, unless it is the only free chunk-sized space
+ * left. The PPC memory of the WarpOS build is shared with MiniGL, and a heap
+ * that kept what a stage freed starved it: on the reference A4000 the screen
+ * stopped updating in the next stage while the game ran on.
+ * The longword before every block names its kind (and class).
  *
- * WarpOS: blocks come from AllocVecPPC and keep the 32-byte alignment newlib's
- * malloc gave (a cache line of its own for every block). There is no lock: one
- * PowerPC task allocates. The 68k build takes Forbid() for the lists and the
- * exec calls.
+ * WarpOS: blocks keep the 32-byte alignment newlib's malloc gave (a cache line
+ * of their own). There is no lock: one PowerPC task allocates. The 68k build
+ * takes Forbid() for the lists and the exec calls.
  *
  * All memory goes back to the system when the program ends: AmigaOS does not
  * take a program's memory back by itself. A free() after that is ignored.
@@ -86,39 +93,52 @@ static inline uint32_t time_base(void)
 #define TICKS()         0u
 #endif
 
+#ifndef AMIGA_MALLOC_CHUNK
+#define AMIGA_MALLOC_CHUNK (2u * 1024u * 1024u)
+#endif
+
 #define ALIGN           AMIGA_MALLOC_ALIGN
+#define CHUNK_BYTES     ((size_t)AMIGA_MALLOC_CHUNK)
+#define OWN_MAX         (CHUNK_BYTES / 4u)  /* larger requests get a block of their own */
 #define SMALL_MAX       8192u
-#define MEDIUM_MAX      (1024u * 1024u)
-#define MEDIUM_CAP      (32u * 1024u * 1024u)
 #define SLAB_BYTES      65536u
 #define BIG_SLAB_BYTES  262144u
 #define MAX_SMALL       48
-#define MEDIUM_CLASSES  28          /* four for each power of two, 8 KB to 1 MB */
+#define BINS            96
+#define SPLIT_MIN       512u        /* smallest free block worth splitting off */
 
 /* The longword before a block. */
 #define TAG_MAGIC       0xA10C0000u
 #define TAG_KIND        0x0000FF00u
 #define TAG_SMALL       0x00000100u
-#define TAG_MEDIUM      0x00000200u
-#define TAG_LARGE       0x00000300u
+#define TAG_REGION      0x00000200u
 #define TAG_CLASS       0x000000FFu
 
-typedef struct Slab {
-    struct Slab *next;
-    size_t       bytes;
-} Slab;
-
-/* In front of a medium or large block, on the list of all of them. */
-typedef struct Block {
-    struct Block *next;
-    struct Block *prev;
-    size_t        bytes;          /* what the system gave */
-} Block;
-
 #define ROUND_UP(n)     (((n) + ALIGN - 1u) & ~(size_t)(ALIGN - 1u))
-#define SMALL_HEADER    ALIGN
-#define SLAB_HEADER     ROUND_UP(sizeof(Slab))
-#define BLOCK_HEADER    ROUND_UP(sizeof(Block) + sizeof(uint32_t))
+
+/* A block of the chunk allocator. `size` covers the header and is a multiple
+ * of ALIGN; its low bit marks a free block. The links are used while free.
+ * The tag longword (in use) is the last one of the header. */
+typedef struct Region {
+    size_t         size;
+    size_t         prevSize;    /* size of the block before it; 0 for the first */
+    struct Region *next;
+    struct Region *prev;
+} Region;
+
+typedef struct Chunk {
+    struct Chunk *next;
+    size_t        bytes;        /* what the system gave */
+} Chunk;
+
+#define REGION_HEADER   ROUND_UP(sizeof(Region) + sizeof(uint32_t))
+#define CHUNK_HEADER    ROUND_UP(sizeof(Chunk))
+#define FREE_BIT        ((size_t)1)
+#define SIZE_OF(r)      ((r)->size & ~FREE_BIT)
+#define IS_FREE(r)      (((r)->size & FREE_BIT) != 0)
+#define USER_OF(r)      ((uint8_t *)(r) + REGION_HEADER)
+#define REGION_OF(p)    ((Region *)((uint8_t *)(p) - REGION_HEADER))
+#define NEXT_OF(r)      ((Region *)((uint8_t *)(r) + SIZE_OF(r)))
 
 static size_t   s_smallSize[MAX_SMALL];          /* usable bytes */
 static uint8_t  s_smallOf[SMALL_MAX / 16 + 1];   /* (size + 15) / 16 -> class */
@@ -126,16 +146,16 @@ static int      s_smallClasses;
 static void    *s_smallFree[MAX_SMALL];          /* linked through their first word */
 static uint8_t *s_bump[MAX_SMALL];               /* the rest of the current slab */
 static uint8_t *s_bumpEnd[MAX_SMALL];
-static Slab    *s_slabs;
-static size_t   s_mediumSize[MEDIUM_CLASSES];
-static void    *s_mediumFree[MEDIUM_CLASSES];
-static Block   *s_blocks;
-static size_t   s_retained;
+static Region  *s_bin[BINS];
+static uint32_t s_binMap[(BINS + 31) / 32];
+static Chunk   *s_chunks;
+static size_t   s_freeBytes;                     /* in free regions */
 static size_t   s_systemBytes;
 static int      s_ready;
 static int      s_closed;
 
-static unsigned long s_allocs, s_frees, s_systemAllocs, s_systemFrees, s_mediumReused;
+static unsigned long s_allocs, s_frees, s_systemAllocs, s_systemFrees, s_regionReused;
+static unsigned long s_systemRefused, s_largestRefused;
 static uint64_t s_systemTicks;
 
 static void init_classes(void)
@@ -160,19 +180,31 @@ static void init_classes(void)
             ++c;
         s_smallOf[i] = (uint8_t)c;
     }
-
-    for (size = SMALL_MAX, c = 0; size < MEDIUM_MAX; size <<= 1) {
-        size_t const step = size / 4u;
-        unsigned k;
-        for (k = 1; k <= 4; ++k)
-            s_mediumSize[c++] = size + step * k;
-    }
     s_ready = 1;
 }
 
 static void set_tag(void *user, uint32_t tag)
 {
     ((uint32_t *)user)[-1] = TAG_MAGIC | tag;
+}
+
+/* ---- The system ---------------------------------------------------------- */
+
+static void *system_alloc(size_t bytes)
+{
+    uint32_t const t0 = TICKS();
+    void * const p = SYS_ALLOC(bytes);
+
+    s_systemTicks += (uint32_t)(TICKS() - t0);
+    s_systemAllocs++;
+    if (p) {
+        s_systemBytes += bytes;
+    } else {
+        s_systemRefused++;
+        if (bytes > s_largestRefused)
+            s_largestRefused = (unsigned long)bytes;
+    }
+    return p;
 }
 
 static void system_free(void *p, size_t bytes)
@@ -184,48 +216,194 @@ static void system_free(void *p, size_t bytes)
     s_systemBytes -= bytes;
 }
 
-static void unlink_block(Block *b)
+/* ---- The chunk allocator ------------------------------------------------- */
+
+/* Bins: below 256 bytes one, then four for each power of two. */
+static int bin_of(size_t size)
 {
-    if (b->prev)
-        b->prev->next = b->next;
-    else
-        s_blocks = b->next;
-    if (b->next)
-        b->next->prev = b->prev;
+    int e = 0;
+    size_t s = size;
+    int b;
+
+    if (size < 256u)
+        return 0;
+    while (s >>= 1)
+        ++e;
+    b = (e - 8) * 4 + (int)((size >> (e - 2)) & 3u) + 1;
+    return b < BINS ? b : BINS - 1;
 }
 
-/* Returns every kept medium block to the system. */
-static void release_retained(void)
+static void bin_insert(Region *r)
 {
-    int c;
+    int const b = bin_of(SIZE_OF(r));
 
-    for (c = 0; c < MEDIUM_CLASSES; ++c) {
-        while (s_mediumFree[c]) {
-            uint8_t * const user = (uint8_t *)s_mediumFree[c];
-            Block * const b = (Block *)(user - BLOCK_HEADER);
-            s_mediumFree[c] = *(void **)user;
-            s_retained -= b->bytes;
-            unlink_block(b);
-            system_free(b, b->bytes);
+    r->size |= FREE_BIT;
+    r->prev = NULL;
+    r->next = s_bin[b];
+    if (s_bin[b])
+        s_bin[b]->prev = r;
+    s_bin[b] = r;
+    s_binMap[b >> 5] |= 1u << (b & 31);
+    s_freeBytes += SIZE_OF(r);
+}
+
+static void bin_remove(Region *r)
+{
+    int const b = bin_of(SIZE_OF(r));
+
+    if (r->prev)
+        r->prev->next = r->next;
+    else
+        s_bin[b] = r->next;
+    if (r->next)
+        r->next->prev = r->prev;
+    if (!s_bin[b])
+        s_binMap[b >> 5] &= ~(1u << (b & 31));
+    r->size &= ~FREE_BIT;
+    s_freeBytes -= SIZE_OF(r);
+}
+
+/* A free block of at least `size` bytes, taken out of its bin, or NULL. */
+static Region *bin_take(size_t size)
+{
+    int b = bin_of(size);
+    Region *r;
+
+    /* Its own bin holds blocks smaller than `size` too: first fit there. */
+    for (r = s_bin[b]; r; r = r->next) {
+        if (SIZE_OF(r) >= size) {
+            bin_remove(r);
+            return r;
         }
     }
-}
-
-static void *system_alloc(size_t bytes)
-{
-    uint32_t t0 = TICKS();
-    void *p = SYS_ALLOC(bytes);
-
-    if (!p && s_retained) {
-        release_retained();
-        p = SYS_ALLOC(bytes);
+    /* Any block of a higher bin fits. */
+    for (++b; b < BINS; ++b) {
+        uint32_t const word = s_binMap[b >> 5] >> (b & 31);
+        if (word == 0) {
+            b |= 31;                    /* the rest of this word is empty */
+            continue;
+        }
+        if (word & 1u) {
+            r = s_bin[b];
+            bin_remove(r);
+            return r;
+        }
     }
-    s_systemTicks += (uint32_t)(TICKS() - t0);
-    s_systemAllocs++;
-    if (p)
-        s_systemBytes += bytes;
-    return p;
+    return NULL;
 }
+
+/* A new chunk with room for a block of `need` bytes: its one free block, not
+ * in a bin. A request above OWN_MAX gets a chunk of just its size. */
+static Region *add_chunk(size_t need)
+{
+    size_t bytes = CHUNK_BYTES;
+    Chunk *c;
+    Region *first;
+    Region *end;
+
+    if (need > OWN_MAX) {
+        bytes = CHUNK_HEADER + need + REGION_HEADER + ALIGN;
+        if (bytes < need)
+            return NULL;                /* wrapped */
+    }
+    c = (Chunk *)system_alloc(bytes);
+    if (!c)
+        return NULL;
+    c->bytes = bytes;
+    c->next = s_chunks;
+    s_chunks = c;
+
+    /* One free block, then an in-use block of size 0 that ends the chunk. */
+    first = (Region *)((uint8_t *)c + CHUNK_HEADER);
+    first->size = (bytes - CHUNK_HEADER - REGION_HEADER) & ~(size_t)(ALIGN - 1u);
+    first->prevSize = 0;
+    end = NEXT_OF(first);
+    end->size = 0;
+    end->prevSize = first->size;
+    return first;
+}
+
+static void *region_alloc(size_t usable)
+{
+    size_t const rounded = ROUND_UP(usable);
+    size_t need = rounded + REGION_HEADER;
+    Region *r;
+    size_t rest;
+
+    if (rounded < usable || need < rounded)
+        return NULL;                    /* wrapped */
+    if (need < SPLIT_MIN)
+        need = SPLIT_MIN;
+    r = need <= OWN_MAX ? bin_take(need) : NULL;
+    if (r) {
+        s_regionReused++;
+    } else {
+        r = add_chunk(need);
+        if (!r)
+            return NULL;
+    }
+
+    rest = SIZE_OF(r) - need;
+    if (rest >= SPLIT_MIN) {
+        Region * const tail = (Region *)((uint8_t *)r + need);
+        tail->size = rest;
+        tail->prevSize = need;
+        NEXT_OF(tail)->prevSize = rest;
+        r->size = need;
+        bin_insert(tail);
+    }
+    set_tag(USER_OF(r), TAG_REGION);
+    return USER_OF(r);
+}
+
+/* The chunk whose first block is `first`. */
+static Chunk *chunk_of(const Region *first)
+{
+    Chunk *c;
+    for (c = s_chunks; c; c = c->next) {
+        if ((const uint8_t *)c + CHUNK_HEADER == (const uint8_t *)first)
+            return c;
+    }
+    return NULL;
+}
+
+static void region_free(void *user)
+{
+    Region *r = REGION_OF(user);
+    Region * const next = NEXT_OF(r);
+
+    if (IS_FREE(next)) {                /* merge with the block after */
+        bin_remove(next);
+        r->size += next->size;
+        NEXT_OF(r)->prevSize = r->size;
+    }
+    if (r->prevSize != 0) {             /* and with the block before */
+        Region * const prev = (Region *)((uint8_t *)r - r->prevSize);
+        if (IS_FREE(prev)) {
+            bin_remove(prev);
+            prev->size += r->size;
+            NEXT_OF(prev)->prevSize = prev->size;
+            r = prev;
+        }
+    }
+
+    /* A wholly free chunk goes back, but one free chunk's worth is kept so
+     * that alternating malloc/free does not call the system each time. */
+    if (r->prevSize == 0 && NEXT_OF(r)->size == 0) {
+        Chunk * const c = chunk_of(r);
+        if (c && (c->bytes != CHUNK_BYTES || s_freeBytes >= CHUNK_BYTES - CHUNK_HEADER - REGION_HEADER)) {
+            Chunk **link = &s_chunks;
+            while (*link != c)
+                link = &(*link)->next;
+            *link = c->next;
+            system_free(c, c->bytes);
+            return;
+        }
+    }
+    bin_insert(r);
+}
+
+/* ---- Small blocks ------------------------------------------------------- */
 
 static void *small_alloc(int c)
 {
@@ -234,19 +412,16 @@ static void *small_alloc(int c)
     if (user) {
         s_smallFree[c] = *(void **)user;
     } else {
-        size_t const slot = s_smallSize[c] + SMALL_HEADER;
+        size_t const slot = s_smallSize[c] + ALIGN;
         if (!s_bump[c] || (size_t)(s_bumpEnd[c] - s_bump[c]) < slot) {
             size_t const bytes = slot <= 4096u ? SLAB_BYTES : BIG_SLAB_BYTES;
-            Slab * const slab = (Slab *)system_alloc(bytes);
+            uint8_t * const slab = (uint8_t *)region_alloc(bytes);
             if (!slab)
                 return NULL;
-            slab->next  = s_slabs;
-            slab->bytes = bytes;
-            s_slabs     = slab;
-            s_bump[c]    = (uint8_t *)slab + SLAB_HEADER;
-            s_bumpEnd[c] = (uint8_t *)slab + bytes;
+            s_bump[c]    = slab;
+            s_bumpEnd[c] = slab + bytes;
         }
-        user = s_bump[c] + SMALL_HEADER;
+        user = s_bump[c] + ALIGN;
         s_bump[c] += slot;
     }
 
@@ -254,43 +429,7 @@ static void *small_alloc(int c)
     return user;
 }
 
-/* A block of its own: `size` usable bytes behind a Block. */
-static void *block_alloc(size_t size, uint32_t tag)
-{
-    size_t const bytes = BLOCK_HEADER + size;
-    Block *b;
-
-    if (bytes < size)
-        return NULL;                      /* wrapped */
-    b = (Block *)system_alloc(bytes);
-    if (!b)
-        return NULL;
-    b->bytes = bytes;
-    b->prev  = NULL;
-    b->next  = s_blocks;
-    if (s_blocks)
-        s_blocks->prev = b;
-    s_blocks = b;
-    set_tag((uint8_t *)b + BLOCK_HEADER, tag);
-    return (uint8_t *)b + BLOCK_HEADER;
-}
-
-static void *medium_alloc(size_t size)
-{
-    int c = 0;
-    uint8_t *user;
-
-    while (s_mediumSize[c] < size)
-        ++c;
-    user = (uint8_t *)s_mediumFree[c];
-    if (user) {
-        s_mediumFree[c] = *(void **)user;
-        s_retained -= ((Block *)(user - BLOCK_HEADER))->bytes;
-        s_mediumReused++;
-        return user;
-    }
-    return block_alloc(s_mediumSize[c], TAG_MEDIUM | (uint32_t)c);
-}
+/* ---- Entry points ------------------------------------------------------- */
 
 /* The allocation itself, under a name the compiler does not take for malloc:
  * calloc's malloc + memset could otherwise be turned back into a call to
@@ -304,10 +443,8 @@ static void *allocate(size_t size)
         init_classes();
     if (size <= SMALL_MAX)
         p = small_alloc(s_smallOf[(size + 15u) >> 4]);
-    else if (size <= MEDIUM_MAX)
-        p = medium_alloc(size);
     else
-        p = block_alloc(size, TAG_LARGE);
+        p = region_alloc(size);
     if (p)
         s_allocs++;
     UNLOCK();
@@ -325,10 +462,10 @@ static size_t usable(const void *ptr)
     switch (tag & TAG_KIND) {
     case TAG_SMALL:
         return c < (uint32_t)s_smallClasses ? s_smallSize[c] : 0;
-    case TAG_MEDIUM:
-        return c < MEDIUM_CLASSES ? s_mediumSize[c] : 0;
-    case TAG_LARGE:
-        return ((const Block *)((const uint8_t *)ptr - BLOCK_HEADER))->bytes - BLOCK_HEADER;
+    case TAG_REGION: {
+        const Region * const r = REGION_OF(ptr);
+        return IS_FREE(r) ? 0 : SIZE_OF(r) - REGION_HEADER;
+    }
     default:
         return 0;
     }
@@ -354,15 +491,7 @@ void free(void *ptr)
             *(void **)ptr = s_smallFree[tag & TAG_CLASS];
             s_smallFree[tag & TAG_CLASS] = ptr;
         } else {
-            Block * const b = (Block *)((uint8_t *)ptr - BLOCK_HEADER);
-            if ((tag & TAG_KIND) == TAG_MEDIUM && s_retained + b->bytes <= MEDIUM_CAP) {
-                *(void **)ptr = s_mediumFree[tag & TAG_CLASS];
-                s_mediumFree[tag & TAG_CLASS] = ptr;
-                s_retained += b->bytes;
-            } else {
-                unlink_block(b);
-                system_free(b, b->bytes);
-            }
+            region_free(ptr);
         }
     }
     UNLOCK();
@@ -412,7 +541,9 @@ void AmigaMalloc_TakeStats(AmigaMallocStats *stats)
     stats->frees = s_frees;
     stats->systemAllocs = s_systemAllocs;
     stats->systemFrees = s_systemFrees;
-    stats->mediumReused = s_mediumReused;
+    stats->mediumReused = s_regionReused;
+    stats->systemRefused = s_systemRefused;
+    stats->largestRefused = s_largestRefused;
 #if defined(OPENCMR2_WARPOS)
     {
         uint32_t const rate = WosClock_Rate();
@@ -421,14 +552,15 @@ void AmigaMalloc_TakeStats(AmigaMallocStats *stats)
 #else
     stats->systemMicros = 0;
 #endif
-    stats->retainedBytes = (unsigned long)s_retained;
+    stats->retainedBytes = (unsigned long)s_freeBytes;
     stats->systemBytes = (unsigned long)s_systemBytes;
-    s_allocs = s_frees = s_systemAllocs = s_systemFrees = s_mediumReused = 0;
+    s_allocs = s_frees = s_systemAllocs = s_systemFrees = s_regionReused = 0;
+    s_systemRefused = s_largestRefused = 0;
     s_systemTicks = 0;
     UNLOCK();
 }
 
-/* Gives every block back to the system. */
+/* Gives every chunk back to the system. */
 void amiga_malloc_exit(void);
 void amiga_malloc_exit(void)
 {
@@ -436,24 +568,20 @@ void amiga_malloc_exit(void)
 
     LOCK();
     s_closed = 1;
-    while (s_blocks) {
-        Block * const b = s_blocks;
-        s_blocks = b->next;
-        system_free(b, b->bytes);
-    }
-    while (s_slabs) {
-        Slab * const s = s_slabs;
-        s_slabs = s->next;
-        system_free(s, s->bytes);
+    while (s_chunks) {
+        Chunk * const k = s_chunks;
+        s_chunks = k->next;
+        system_free(k, k->bytes);
     }
     for (c = 0; c < MAX_SMALL; ++c) {
         s_smallFree[c] = NULL;
         s_bump[c] = NULL;
         s_bumpEnd[c] = NULL;
     }
-    for (c = 0; c < MEDIUM_CLASSES; ++c)
-        s_mediumFree[c] = NULL;
-    s_retained = 0;
+    for (c = 0; c < BINS; ++c)
+        s_bin[c] = NULL;
+    memset(s_binMap, 0, sizeof(s_binMap));
+    s_freeBytes = 0;
     UNLOCK();
 }
 
@@ -463,6 +591,56 @@ void am_host_reopen(void);
 void am_host_reopen(void)
 {
     s_closed = 0;
+}
+
+/* Walks every chunk: the blocks tile it, sizes and prevSize agree, no two
+ * free blocks touch, the bins hold exactly the free blocks, and the free
+ * bytes add up. Returns 0 when consistent. */
+int am_host_check(void);
+int am_host_check(void)
+{
+    size_t freeBytes = 0, freeBlocks = 0, binned = 0;
+    Chunk *c;
+    int b;
+
+    for (c = s_chunks; c; c = c->next) {
+        Region *r = (Region *)((uint8_t *)c + CHUNK_HEADER);
+        size_t prevSize = 0;
+        int prevFree = 0;
+        for (;;) {
+            if (r->prevSize != prevSize)
+                return 1;
+            if (SIZE_OF(r) == 0)
+                break;
+            if (SIZE_OF(r) % ALIGN != 0)
+                return 2;
+            if (IS_FREE(r)) {
+                if (prevFree)
+                    return 3;
+                freeBytes += SIZE_OF(r);
+                freeBlocks++;
+            }
+            prevFree = IS_FREE(r);
+            prevSize = SIZE_OF(r);
+            r = NEXT_OF(r);
+            if ((uint8_t *)r + REGION_HEADER > (uint8_t *)c + c->bytes)
+                return 4;
+        }
+    }
+    for (b = 0; b < BINS; ++b) {
+        const Region *r;
+        int const mapped = (s_binMap[b >> 5] >> (b & 31)) & 1;
+        if (mapped != (s_bin[b] != NULL))
+            return 6;
+        for (r = s_bin[b]; r; r = r->next) {
+            if (!IS_FREE(r) || bin_of(SIZE_OF(r)) != b)
+                return 7;
+            binned++;
+        }
+    }
+    if (binned != freeBlocks)
+        return 8;
+    return freeBytes == s_freeBytes ? 0 : 5;
 }
 
 #elif defined(OPENCMR2_WARPOS)

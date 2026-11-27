@@ -214,6 +214,28 @@ number. `build/` is ignored, so nothing of it can be committed by accident.
 A number counts as a target result only when it was produced on the machine;
 say so plainly when that was not possible.
 
+### An unattended soak run
+
+With the demo replays installed (`Game/DemoRuns/*.rpl` from the CD), the
+game left at its menu plays its attract loop by itself: intro, then a demo
+stage every few minutes (Kenya 3, Sweden 1, France 1 ...), so two stage
+loads take about seven minutes with no input.
+
+1. Reboot, run `C:InitPPC`, start the game as above with
+   `frame_stats = 1`.
+2. Every one to two minutes take a small `screenshot` (`max_width` 160) and
+   `memory_stats`; note the free bytes of the `ppc memory` region, the
+   space the game's heap shares with MiniGL.
+3. Classify the run: OK (the picture changes and the stages complete:
+   `bench summary` lines in the log); hung (the picture and the log both
+   stop); stale display (the log goes on, the picture stays on one frame
+   for more than a minute inside a stage); failed start.
+
+The job output under `PI0:.tfmcp/jobs/` is not a liveness signal: it has
+stopped growing while the game ran on. Go by the screenshots. Do not set
+`MGLPPC_VERBOSE` for these runs: the console window it opens has crashed
+the start (`#8000000B` in task `CON`).
+
 ## When a run fails
 
 - **The game does not start, or hangs before its menu.** Read the start of

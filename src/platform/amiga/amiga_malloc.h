@@ -16,6 +16,8 @@ typedef struct AmigaMallocStats {
     unsigned long systemFrees;
     unsigned long mediumReused;  /* medium blocks served from their free list */
     unsigned long systemMicros;  /* time in the OS allocator; 0 on 68k */
+    unsigned long systemRefused; /* OS allocations that failed */
+    unsigned long largestRefused; /* the largest of them, in bytes */
     /* Now. */
     unsigned long retainedBytes; /* free medium blocks kept */
     unsigned long systemBytes;   /* held from the OS in total */

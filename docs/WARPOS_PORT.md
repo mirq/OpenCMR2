@@ -90,10 +90,11 @@ not reset the Radeon.
   [AMIGA_PORT.md](AMIGA_PORT.md#platform-layer)): newlib made an
   `AllocVecPPC` call for every block, and in a stage a pair of 35-65 KB
   engine-sound copies took 4-14 ms, a visible hitch whenever the throttle was
-  lifted or reapplied around braking. With the size classes and the kept
-  medium blocks, loading the Sweden stage made 13,177 allocations with 170
-  system calls; while driving there were 0-19 system calls (0-4 ms in total)
-  every 480 frames.
+  lifted or reapplied around braking. Loading a stage now takes about 37
+  system calls (145 ms in all); while driving there is at most one (about
+  1 ms) every 480 frames. The heap gives memory back between stages (66 MB
+  held in a stage, 33 MB in the menu): the PPC memory region is shared with
+  MiniGL, and the demo stages take it down to well under 1 MB free.
 - **Clock.** The game clock is the PPC time base (`wos_clock.c`), measured
   against `DateStamp`; `ReadEClock` costs about 0.4 ms per read from the PPC.
 - **Not built:** network play (stand-in providers), the GLES2 renderer.

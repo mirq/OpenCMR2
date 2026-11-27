@@ -122,11 +122,17 @@ newlib on WarpOS makes an `AllocVecPPC` and `FreeVecPPC` call for every
 block, with a first-fit walk.
 - **Blocks up to 8 KB** come from size-class free lists carved from 64 KB and
   256 KB slabs.
-- **Blocks up to 1 MB** are system allocations of their own, rounded to four
-  sizes per power of two. A freed one stays on its class's list (up to 32 MB
-  in all) for the next block of that size. Engine sounds, for example, copy a
-  35-65 KB loop on every restart.
-- **Larger blocks** go straight to the system and back.
+- **Blocks up to 512 KB**, and the slabs, come from 2 MB chunks taken from
+  the system: free blocks merge with their neighbours and are found through
+  bins of four per power of two. A chunk that becomes wholly free goes back
+  to the system unless it is the only free chunk's worth left. Engine sounds,
+  for example, copy a 35-65 KB loop on every restart; these are served
+  without a system call.
+- **Larger blocks** are system allocations of their own, returned when freed.
+- **Why memory goes back:** on WarpOS the heap shares the PPC memory region
+  (about 122 MB on the reference A4000) with MiniGL. A version that kept
+  every chunk held 76 MB in the second demo stage, left MiniGL 63 KB, and the
+  screen stopped updating while the game ran on.
 - **Exit:** everything goes back to the system when the program ends: libnix's
   exit list at -50 on the 68k, the last entry of startupwos's `.fini` exit
   list on WarpOS.

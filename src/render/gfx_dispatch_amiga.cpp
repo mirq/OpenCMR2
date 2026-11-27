@@ -134,9 +134,9 @@ void LogFrameStats()
     AmigaMallocStats heap;
     AmigaMalloc_TakeStats(&heap);
     Sys_Log("gfx: heap, these frames: %lu malloc, %lu free, %lu medium reused, %lu system allocs and %lu frees "
-            "taking %lu us; held %lu KB, of it %lu KB free in the medium lists",
+            "taking %lu us; held %lu KB, of it %lu KB free in the medium lists; %lu refused (largest %lu bytes)",
             heap.allocs, heap.frees, heap.mediumReused, heap.systemAllocs, heap.systemFrees, heap.systemMicros,
-            heap.systemBytes / 1024u, heap.retainedBytes / 1024u);
+            heap.systemBytes / 1024u, heap.retainedBytes / 1024u, heap.systemRefused, heap.largestRefused);
     s_fs = FrameStats();
     s_fs.lastPresent = Sys_GetTicksPrecise();
 }
