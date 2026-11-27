@@ -69,6 +69,11 @@ add_library(opencmr2_amiga_stubs OBJECT
 target_include_directories(opencmr2_amiga_stubs PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR} ${GAME_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/port/compat)
 
+# malloc and friends in place of newlib's (AllocVecPPC for every block).
+add_library(opencmr2_malloc OBJECT platform/amiga/amiga_malloc.c)
+target_include_directories(opencmr2_malloc PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_compile_options(opencmr2_malloc PRIVATE -fno-builtin)
+
 add_library(opencmr2_bink STATIC video/bink_decoder.cpp video/yuv_rgba.cpp)
 target_include_directories(opencmr2_bink PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 
@@ -88,6 +93,7 @@ add_executable(opencmr2
     platform/amiga/main_amiga.cpp
     $<TARGET_OBJECTS:cmr2_game>
     $<TARGET_OBJECTS:opencmr2_platform>
+    $<TARGET_OBJECTS:opencmr2_malloc>
     $<TARGET_OBJECTS:opencmr2_amiga_stubs>)
 target_link_libraries(opencmr2 PRIVATE opencmr2_domain_a)
 set_target_properties(opencmr2 PROPERTIES SUFFIX ".debug.elf")

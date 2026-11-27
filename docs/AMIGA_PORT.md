@@ -115,6 +115,26 @@ structure offsets with the 32-bit host reference.
 `swapstack.o` switches to a 2 MB stack at startup) and display-mode lists from
 the display database.
 
+Memory: `src/platform/amiga/amiga_malloc.c` replaces `malloc`, `free`,
+`realloc` and `calloc` on both Amiga builds; neither C library's allocator
+scales to the game's heap. libnix walks a list of exec MemHeaders, and
+newlib on WarpOS makes an `AllocVecPPC` and `FreeVecPPC` call for every
+block, with a first-fit walk.
+- **Blocks up to 8 KB** come from size-class free lists carved from 64 KB and
+  256 KB slabs.
+- **Blocks up to 1 MB** are system allocations of their own, rounded to four
+  sizes per power of two. A freed one stays on its class's list (up to 32 MB
+  in all) for the next block of that size. Engine sounds, for example, copy a
+  35-65 KB loop on every restart.
+- **Larger blocks** go straight to the system and back.
+- **Exit:** everything goes back to the system when the program ends: libnix's
+  exit list at -50 on the 68k, the last entry of startupwos's `.fini` exit
+  list on WarpOS.
+
+Blocks are 8-byte aligned on the 68k and 32-byte aligned (a cache line, as
+newlib gave) on WarpOS. With `video.frame_stats` the frame-time line is
+followed by the allocator's counters. Host test: `tests/amiga_malloc.cpp`.
+
 Input is keyboard only. IDCMP raw-key events from the game window keep the
 held-key state that `Input_ReadKeyboard`/`Input_IsKeyDown` read; focus loss
 clears it so no key stays stuck.
@@ -196,6 +216,9 @@ The toolchain has traps that ordinary C and C++ fall into. The rules are in
 - libnix `qsort` can run off the array with a comparator that never returns 0;
   `amiga_qsort.c` replaces it.
 - AmigaOS allocation is not zeroed; use `calloc` or `memset`.
+- `malloc` is the port's own (`amiga_malloc.c`, see Platform layer); a
+  `free` of memory that came from `AllocMem`/`AllocVec` is ignored, so free
+  OS allocations with their OS call.
 - Redirect with `freopen`, never `dup2`. Read environment variables with
   `GetVar`, not `getenv`.
 - 64-bit division and some float-to-int conversions crash the compiler in a

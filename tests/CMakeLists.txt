@@ -411,6 +411,17 @@ target_include_directories(audio_mixer_test PRIVATE ${PROJECT_SOURCE_DIR}/src)
 target_link_libraries(audio_mixer_test PRIVATE m)
 add_test(NAME audio_mixer COMMAND audio_mixer_test)
 
+# The Amiga builds' malloc (src/platform/amiga/amiga_malloc.c) over test system
+# calls, at the 68k's alignment and at the WarpOS cache line's.
+foreach(align 8 32)
+    add_executable(amiga_malloc${align}_test amiga_malloc.cpp
+        ${PROJECT_SOURCE_DIR}/src/platform/amiga/amiga_malloc.c)
+    target_include_directories(amiga_malloc${align}_test PRIVATE ${PROJECT_SOURCE_DIR}/src)
+    target_compile_definitions(amiga_malloc${align}_test PRIVATE
+        AMIGA_MALLOC_HOST_TEST AMIGA_MALLOC_ALIGN=${align}u)
+    add_test(NAME amiga_malloc${align} COMMAND amiga_malloc${align}_test)
+endforeach()
+
 # Portable Sys time logic: the fixed-step clock and the Amiga E-clock/DateStamp
 # conversions. The timer.device calls are target-only.
 add_executable(sys_time_test sys_time.cpp)

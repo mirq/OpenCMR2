@@ -15,6 +15,7 @@
 #include "render/gfx_stream.h"
 #include "render/minigl/gfx_minigl_movie.h"
 #include "port/sys.h"
+#include "platform/amiga/amiga_malloc.h"
 
 #ifdef OPENCMR2_GLES2_RENDERER
 #include "render/gles2/gles2_api.h"
@@ -130,6 +131,12 @@ void LogFrameStats()
             FS_US((s_fs.period3d - s_fs.present3d - s_fs.draw3d) / n3), (long)(s_fs.draws3d / n3 + 0.5),
             (long)(s_fs.draws / n + 0.5), FS_US(clockUs));
 #undef FS_US
+    AmigaMallocStats heap;
+    AmigaMalloc_TakeStats(&heap);
+    Sys_Log("gfx: heap, these frames: %lu malloc, %lu free, %lu medium reused, %lu system allocs and %lu frees "
+            "taking %lu us; held %lu KB, of it %lu KB free in the medium lists",
+            heap.allocs, heap.frees, heap.mediumReused, heap.systemAllocs, heap.systemFrees, heap.systemMicros,
+            heap.systemBytes / 1024u, heap.retainedBytes / 1024u);
     s_fs = FrameStats();
     s_fs.lastPresent = Sys_GetTicksPrecise();
 }

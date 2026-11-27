@@ -158,10 +158,18 @@ add_executable(amiga_stub_link_check
 set_target_properties(amiga_stub_link_check PROPERTIES LINKER_LANGUAGE CXX)
 target_include_directories(amiga_stub_link_check PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 
+# ---- Allocator (Domain B) --------------------------------------------------
+# malloc and friends in place of libnix's. An object library, so it is always
+# linked and never gets the game's -malign-int.
+add_library(opencmr2_malloc OBJECT platform/amiga/amiga_malloc.c)
+target_include_directories(opencmr2_malloc PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_compile_options(opencmr2_malloc PRIVATE -fno-builtin)
+
 # ---- Executable ------------------------------------------------------------
 add_executable(opencmr2
     platform/amiga/main_amiga.cpp
     $<TARGET_OBJECTS:cmr2_game>
+    $<TARGET_OBJECTS:opencmr2_malloc>
     $<TARGET_OBJECTS:opencmr2_amiga_stubs>)
 opencmr2_amiga_stack(opencmr2)
 target_compile_definitions(opencmr2 PRIVATE OPENCMR2_AMIGA_STACK=${OPENCMR2_AMIGA_STACK})
@@ -230,7 +238,8 @@ add_executable(amiga_gfx_stream_texture_test ${PROJECT_SOURCE_DIR}/tests/amiga/g
     ${OGLES2_SOURCES}
     diagnostics/observer.cpp
     platform/amiga/amiga_sys.cpp
-    platform/amiga/amiga_libfix.c)
+    platform/amiga/amiga_libfix.c
+    $<TARGET_OBJECTS:opencmr2_malloc>)
 target_include_directories(amiga_gfx_stream_texture_test PRIVATE ${MINIGL_INCLUDE_DIR} ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_directories(amiga_gfx_stream_texture_test PRIVATE ${MINIGL_LIBRARY_DIR})
 target_link_libraries(amiga_gfx_stream_texture_test PRIVATE minigl m)

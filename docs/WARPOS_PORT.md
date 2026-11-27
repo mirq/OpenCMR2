@@ -86,6 +86,14 @@ not reset the Radeon.
   cache lines. No mixer process.
 - **OS calls.** Every OS call from the PPC is a 68k context switch: ENV:
   switches are polled once a second, nothing calls the OS per frame.
+- **Memory.** newlib's `malloc` is replaced (`amiga_malloc.c`, described in
+  [AMIGA_PORT.md](AMIGA_PORT.md#platform-layer)): newlib made an
+  `AllocVecPPC` call for every block, and in a stage a pair of 35-65 KB
+  engine-sound copies took 4-14 ms, a visible hitch whenever the throttle was
+  lifted or reapplied around braking. With the size classes and the kept
+  medium blocks, loading the Sweden stage made 13,177 allocations with 170
+  system calls; while driving there were 0-19 system calls (0-4 ms in total)
+  every 480 frames.
 - **Clock.** The game clock is the PPC time base (`wos_clock.c`), measured
   against `DateStamp`; `ReadEClock` costs about 0.4 ms per read from the PPC.
 - **Not built:** network play (stand-in providers), the GLES2 renderer.
@@ -167,7 +175,7 @@ program is quit through its own exit, the close gadget or
 | `video.cpu_clip` | 1 | Drop triangles wholly outside the view volume on the CPU. |
 | `video.cpu_light_all` | 1 | Light every lit draw on the CPU; 0 uses the card's lighting. |
 | `video.profile` | 0 | Log where the 3D draw time goes, every 480 frames. |
-| `video.frame_stats` | 0 | Log frame, present and draw-call times, every 480 frames. |
+| `video.frame_stats` | 0 | Log frame, present and draw-call times, every 480 frames, and the allocator's counters. |
 | `video.profile` (WarpOS) | 0 | Also logs the audio feed, file I/O and audio API time a frame. |
 | `audio.ahi_mode` | 0 | AHI audio mode ID (hexadecimal with `0x`). 0 is the AHI prefs default; set a mode when the default cannot be allocated, e.g. `0x00020002` for Paula fast 14-bit stereo++. |
 
