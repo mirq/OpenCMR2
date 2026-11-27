@@ -86,9 +86,11 @@ and the aspect fit with black bars (`movie_pacing.h`, shared with the host test)
 
 - **Per frame.** `Movie_DecodeFrame` decodes with `Decode(frame, &planes)`, queues the sound and
   ORs `planes.changed` into a pending map. `Movie_Present` clears (which locks the display and
-  begins the frame), converts the pending macroblocks into one persistent RGBA8 frame, marks
-  their macroblock rows stale in both textures, uploads the stale row runs of the texture the
-  previous frame did not draw from, draws the fitted quad and presents.
+  begins the frame), converts the pending macroblocks into one persistent frame, marks their
+  macroblock rows stale in both textures, uploads the texture the previous frame did not draw
+  from in one call, from its first to its last stale row, draws the fitted quad and presents.
+  The frame is RGBA8, or BGRA8 on WarpOS (`GFXSTREAM_BGRA` in `render/gfx_stream.h`): the R200
+  MiniGL stores BGRA rows with a row copy and converts any other order texel by texel.
 - **File reads.** The decoder reads through a 256 KB read-ahead block instead of one seek and
   read per packet (7-9 ms each on the target).
 - **Frame dropping** (`video.movie_frame_drop`, default 1). The game's loop never skips a frame,
@@ -103,8 +105,9 @@ and the aspect fit with black bars (`movie_pacing.h`, shared with the host test)
   reason and plays one black 640x480 frame: `Movie_Open` never returns NULL, because the game
   loops on a "no CD" requester while it does.
 - **Log.** One line at open (size, rate, sound format, latency, free memory) and one at close:
-  frames shown and dropped, fps, average and maximum microseconds of decode, convert, upload
-  and present; then the stream's underruns and the free memory after closing.
+  frames shown and dropped, fps, average and maximum microseconds of the file reads (and their
+  count), decode, convert, upload and present; then the stream's underruns and the free memory
+  after closing.
 
 Measured on the PiStorm (68060/PAL, Emu68), whole movies, 2026-11-08:
 
@@ -115,6 +118,18 @@ Measured on the PiStorm (68060/PAL, Emu68), whole movies, 2026-11-08:
 | `FIN.bik` (30 fps, track 0) | 656 / 660 | 4 | 29.81 | 12.4 / 33.1 | 3.5 / 9.1 | 12.7 / 31.7 | 0 frames dropped, 1 underrun (end) |
 
 AHI reported `0 late` blocks for every run.
+
+WarpOS on the reference A4000 (PPC 7410, R200 MiniGL), whole movies, 2026-11-27:
+
+| Movie | fps | Read avg ms (reads) | Decode avg ms | Convert | Upload avg/max | Sound |
+| --- | --- | --- | --- | --- | --- | --- |
+| `cm.bik` (25 fps) | 8.96 | 211 (20) | 19.8 | 9.1 | 44.7 / 481.7 | 0 underruns |
+| `intro.bik` (30 fps) | 9.16 | 207 (83) | 19.0 | 9.3 | 28.3 / 39.4 | 0 underruns |
+
+With RGBA rows and one upload per row run the same movies ran at 6.3 and 7.8 fps (upload 67
+and 42 ms) and the intro's sound underran 123 times. The disk gives about 1.2 MB/s: each
+256 KB read stalls the picture about 210 ms. Smaller 64 KB reads took 60 ms each and cost more
+in all (8.1 fps). The upload is still the largest cost a frame.
 
 ## Tests
 

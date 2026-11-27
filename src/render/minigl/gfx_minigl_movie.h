@@ -40,7 +40,8 @@ GfxTexture *GfxMiniGL_CreateStreamTexture(int width, int height);
 int GfxMiniGL_GetStreamTextureSize(const GfxTexture *texture, int *glWidth, int *glHeight);
 
 // Uploads rows [y0, y0 + rows) of `rgba`, the whole frame as tightly packed
-// RGBA8 rows (pitch width * 4). The first upload to a texture always stores the
+// rows of 4 bytes a pixel in the GFXSTREAM_BGRA order of render/gfx_stream.h
+// (pitch width * 4). The first upload to a texture always stores the
 // whole frame, whatever the row range, because the GL texture is created from
 // it (the rest of the padded texture is transparent black). Needs the display
 // lock; takes it like any other renderer call. Returns 1

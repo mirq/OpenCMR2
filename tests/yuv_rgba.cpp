@@ -127,6 +127,26 @@ void TestRandomSizesAndMasks() {
     }
 }
 
+// BGRA tables write the same pixels with red and blue swapped, also under a mask.
+void TestBgraOrder() {
+    YuvRgba::Tables rgbaTables, bgraTables;
+    YuvRgba::InitTables(&rgbaTables);
+    YuvRgba::InitTables(&bgraTables, true);
+    uint32_t seed = 0x1234567;
+    Frame420 f(47, 33);
+    f.Fill(seed);
+    for (size_t i = 0; i < f.mask.size(); ++i) f.mask[i] = i % 3 != 0;
+    const size_t pitch = size_t(f.width) * 4;
+    std::vector<uint8_t> rgba(pitch * f.height, 0x5A), bgra = rgba;
+    YuvRgba::RowRun runsA[8], runsB[8];
+    const unsigned a = YuvRgba::Convert(rgbaTables, f.Planes(), f.mask.data(), f.width, f.height, rgba.data(), pitch, runsA);
+    const unsigned b = YuvRgba::Convert(bgraTables, f.Planes(), f.mask.data(), f.width, f.height, bgra.data(), pitch, runsB);
+    Check(a == b && std::memcmp(runsA, runsB, sizeof(runsA[0]) * a) == 0, "BGRA: same row runs");
+    for (size_t i = 0; i < rgba.size(); i += 4)
+        Check(bgra[i] == rgba[i + 2] && bgra[i + 1] == rgba[i + 1] && bgra[i + 2] == rgba[i] &&
+              bgra[i + 3] == rgba[i + 3], "BGRA: red and blue swapped, untouched blocks kept");
+}
+
 // The converter on a real decoded stream equals the decoder's BGRX output.
 void TestAgainstDecoder(const std::vector<uint8_t> &data, unsigned frames, unsigned width, unsigned height) {
     Bink::Decoder planesDecoder, bgrxDecoder;
@@ -152,6 +172,7 @@ void TestAgainstDecoder(const std::vector<uint8_t> &data, unsigned frames, unsig
 int main() {
     TestExhaustive();
     TestRandomSizesAndMasks();
+    TestBgraOrder();
     auto synthetic = Container(9, 9, {Video(9, 9, 6, 81), Video(9, 9, 0, 0), Video(9, 9, 2, 0)});
     TestAgainstDecoder(synthetic, 3, 9, 9);
     if (const char *dir = std::getenv("OPENCMR2_BINK_TEST_DATA_DIR")) {

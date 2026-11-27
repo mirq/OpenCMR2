@@ -2,7 +2,8 @@
 
 namespace YuvRgba {
 
-void InitTables(Tables *tables) {
+void InitTables(Tables *tables, bool bgra) {
+    tables->bgra = bgra;
     for (int i = 0; i < 256; ++i) {
         int luma = i - 16 > 0 ? i - 16 : 0;
         tables->luma[i] = 298 * luma + 128 + (Tables::kBias << 8);
@@ -21,16 +22,18 @@ namespace {
 // The chroma terms shared by a 2x2 pixel group.
 struct Chroma { int32_t r, g, b; };
 
+// R and B go to bytes kRed and 2 - kRed: 0 for RGBA, 2 for BGRA.
+template <int kRed>
 inline void Pixel(const Tables &t, uint8_t *dst, int32_t luma, const Chroma &c) {
-    dst[0] = t.clamp[(luma + c.r) >> 8];
+    dst[kRed] = t.clamp[(luma + c.r) >> 8];
     dst[1] = t.clamp[(luma + c.g) >> 8];
-    dst[2] = t.clamp[(luma + c.b) >> 8];
+    dst[2 - kRed] = t.clamp[(luma + c.b) >> 8];
     dst[3] = 0xFF;
 }
-} // namespace
 
-unsigned Convert(const Tables &t, const Bink::Planes &planes, const uint8_t *mask,
-                 uint32_t width, uint32_t height, uint8_t *rgba, size_t pitch, RowRun *runs) {
+template <int kRed>
+unsigned ConvertOrder(const Tables &t, const Bink::Planes &planes, const uint8_t *mask,
+                      uint32_t width, uint32_t height, uint8_t *rgba, size_t pitch, RowRun *runs) {
     unsigned runCount = 0;
     for (uint32_t mby = 0; mby < planes.mbRows; ++mby) {
         const uint32_t y0 = mby * 16, y1 = y0 + 16 < height ? y0 + 16 : height;
@@ -51,11 +54,11 @@ unsigned Convert(const Tables &t, const Bink::Planes &planes, const uint8_t *mas
                     const uint32_t cx = x / 2;
                     const Chroma c = {t.rv[cv[cx]], t.gu[cu[cx]] + t.gv[cv[cx]], t.bu[cu[cx]]};
                     const bool right = x + 1 < x1;
-                    Pixel(t, d0 + x * 4, t.luma[ly[x]], c);
-                    if (right) Pixel(t, d0 + (x + 1) * 4, t.luma[ly[x + 1]], c);
+                    Pixel<kRed>(t, d0 + x * 4, t.luma[ly[x]], c);
+                    if (right) Pixel<kRed>(t, d0 + (x + 1) * 4, t.luma[ly[x + 1]], c);
                     if (second) {
-                        Pixel(t, d1 + x * 4, t.luma[ly[planes.yStride + x]], c);
-                        if (right) Pixel(t, d1 + (x + 1) * 4, t.luma[ly[planes.yStride + x + 1]], c);
+                        Pixel<kRed>(t, d1 + x * 4, t.luma[ly[planes.yStride + x]], c);
+                        if (right) Pixel<kRed>(t, d1 + (x + 1) * 4, t.luma[ly[planes.yStride + x + 1]], c);
                     }
                 }
             }
@@ -70,6 +73,13 @@ unsigned Convert(const Tables &t, const Bink::Planes &planes, const uint8_t *mas
         }
     }
     return runCount;
+}
+} // namespace
+
+unsigned Convert(const Tables &t, const Bink::Planes &planes, const uint8_t *mask,
+                 uint32_t width, uint32_t height, uint8_t *rgba, size_t pitch, RowRun *runs) {
+    return t.bgra ? ConvertOrder<2>(t, planes, mask, width, height, rgba, pitch, runs)
+                  : ConvertOrder<0>(t, planes, mask, width, height, rgba, pitch, runs);
 }
 
 } // namespace YuvRgba

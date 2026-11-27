@@ -20,6 +20,16 @@
 
 #include <stdint.h>
 
+/* The byte order of the frames GfxStream_UploadRows takes. 1: B, G, R, A, on
+   WarpOS, where the R200 MiniGL stores BGRA rows with a row copy and converts
+   any other order texel by texel (most of a movie frame's upload time). 0:
+   R, G, B, A. */
+#if defined(OPENCMR2_WARPOS)
+#define GFXSTREAM_BGRA 1
+#else
+#define GFXSTREAM_BGRA 0
+#endif
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -30,8 +40,8 @@ GfxTexture *GfxStream_Create(int width, int height);
 /* The size of the GL texture behind it. 1 on success, 0 when texture is not a
    stream texture. */
 int GfxStream_GetSize(const GfxTexture *texture, int *glWidth, int *glHeight);
-/* Uploads rows [y0, y0 + rows) of rgba, the whole frame as tightly packed RGBA8
-   rows (pitch width * 4). The first upload always stores the whole frame.
+/* Uploads rows [y0, y0 + rows) of rgba, the whole frame as tightly packed rows
+   of 4 bytes a pixel in the GFXSTREAM_BGRA order (pitch width * 4). The first upload always stores the whole frame.
    Returns 1 on success, 0 on a bad argument or when the renderer is not up. */
 int GfxStream_UploadRows(GfxTexture *texture, const uint8_t *rgba, int y0, int rows);
 

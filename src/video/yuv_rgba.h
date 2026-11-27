@@ -1,6 +1,7 @@
-// Table-driven YUV 4:2:0 -> RGBA8 conversion for decoded Bink planes.
+// Table-driven YUV 4:2:0 -> RGBA8 or BGRA8 conversion for decoded Bink planes.
 // Bit-identical to the decoder's own YUV -> BGRX formula, only the byte order
-// differs: bytes are written R, G, B, 0xFF. No platform dependencies.
+// may differ: bytes are written R, G, B, 0xFF, or B, G, R, 0xFF when the tables
+// were built for BGRA. No platform dependencies.
 #ifndef OPENCMR2_YUV_RGBA_H
 #define OPENCMR2_YUV_RGBA_H
 
@@ -24,9 +25,10 @@ struct Tables {
     int32_t gv[256];      // -208 * (v - 128)
     int32_t rv[256];      // 409 * (v - 128)
     uint8_t clamp[kClampSize]; // clamp(index - kBias, 0, 255)
+    bool bgra;            // output byte order: B, G, R, A instead of R, G, B, A
 };
 
-void InitTables(Tables *tables);
+void InitTables(Tables *tables, bool bgra = false);
 
 // A run of consecutive pixel rows touched by a conversion.
 struct RowRun {

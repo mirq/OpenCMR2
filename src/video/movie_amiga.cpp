@@ -35,6 +35,8 @@ const DWORD kFallbackWidth = 640;
 const DWORD kFallbackHeight = 480;
 // Movie packets are small (about 10 KB) and read in order; one seek and read
 // per packet cost 7-9 ms on the target, so the file is read in large blocks.
+// A 256 KB block takes about 210 ms; 64 KB blocks took 60 ms each, 20% more
+// read time in all, and fewer frames shown (measured on the reference A4000).
 const uint32_t kReadBlock = 256 * 1024;
 
 struct Timing {
@@ -75,7 +77,7 @@ struct Movie {
     Bink::Info info;
 
     YuvRgba::Tables *tables = nullptr;
-    uint8_t *rgba = nullptr;        // the whole frame, pitch width * 4
+    uint8_t *rgba = nullptr;        // the whole frame, pitch width * 4, GFXSTREAM_BGRA order
     uint8_t *pending = nullptr;     // macroblocks changed since the last conversion
     bool pendingAny = false;
     // Per texture: macroblock rows converted since that texture was uploaded.
@@ -97,15 +99,18 @@ struct Movie {
     uint32_t consecutiveDrops = 0;
 
     uint32_t presented = 0, dropped = 0;
-    Timing decode = {}, convert = {}, upload = {}, present = {};
+    Timing read = {}, decode = {}, convert = {}, upload = {}, present = {};
 };
 
 namespace {
 
 bool ReadDirect(Movie *movie, uint32_t offset, void *dst, uint32_t bytes)
 {
-    return offset <= 0x7fffffff && Sys_SeekFile(movie->file, (int32_t)offset, SYS_SEEK_SET) == offset &&
-           Sys_ReadFile(movie->file, dst, bytes) == bytes;
+    const double start = Sys_GetTicksPrecise();
+    const bool ok = offset <= 0x7fffffff && Sys_SeekFile(movie->file, (int32_t)offset, SYS_SEEK_SET) == offset &&
+                    Sys_ReadFile(movie->file, dst, bytes) == bytes;
+    Add(&movie->read, Sys_GetTicksPrecise() - start);
+    return ok;
 }
 
 bool ReadMovie(void *context, uint32_t offset, void *dst, uint32_t bytes)
@@ -194,7 +199,7 @@ const char *Load(Movie *movie, const char *path, int audioTrack)
     if (!movie->tables || !movie->rgba || !movie->pending || !movie->runs || !movie->staleRows[0] ||
         !movie->staleRows[1])
         return "no memory for the frame buffers";
-    YuvRgba::InitTables(movie->tables);
+    YuvRgba::InitTables(movie->tables, GFXSTREAM_BGRA != 0);
     for (int i = 0; i < 2; ++i) {
         movie->textures[i] = GfxStream_Create(int(info.width), int(info.height));
         if (!movie->textures[i])
@@ -234,21 +239,24 @@ void ConvertPending(Movie *movie)
     Add(&movie->convert, Sys_GetTicksPrecise() - start);
 }
 
-// Brings texture `index` up to the RGBA frame by uploading its stale row runs.
+// Brings texture `index` up to the frame with one upload, from its first to
+// its last stale row: each upload call has a fixed cost on MiniGL, and the
+// unchanged rows between two changed runs cost only a row copy each.
 void UploadStale(Movie *movie, int index)
 {
     const double start = Sys_GetTicksPrecise();
     const uint32_t mbRows = (movie->info.height + 15) / 16;
     uint8_t *stale = movie->staleRows[index];
-    for (uint32_t row = 0; row < mbRows;) {
-        if (!stale[row]) {
-            ++row;
+    uint32_t first = mbRows, end = 0;
+    for (uint32_t row = 0; row < mbRows; ++row) {
+        if (!stale[row])
             continue;
-        }
-        uint32_t end = row;
-        while (end < mbRows && stale[end])
-            stale[end++] = 0;
-        const uint32_t y0 = row * 16;
+        stale[row] = 0;
+        first = row < first ? row : first;
+        end = row + 1;
+    }
+    if (first < end) {
+        const uint32_t y0 = first * 16;
         const uint32_t y1 = end * 16 < movie->info.height ? end * 16 : movie->info.height;
         if (GfxStream_UploadRows(movie->textures[index], movie->rgba, int(y0), int(y1 - y0)))
             movie->uploaded[index] = true;
@@ -256,7 +264,6 @@ void UploadStale(Movie *movie, int index)
             Sys_Log("movie: frame upload failed");
             movie->uploadFailed = true;
         }
-        row = end;
     }
     Add(&movie->upload, Sys_GetTicksPrecise() - start);
 }
@@ -335,11 +342,12 @@ extern "C" void Movie_Close(Movie *movie)
         const uint32_t elapsed = movie->started ? Sys_GetTicks() - movie->startTicks : 0;
         const unsigned long fpsHundredths =
             elapsed && elapsed < 0x80000000u ? (unsigned long)((uint64_t)movie->presented * 100000u / elapsed) : 0ul;
-        Sys_Log("movie: frame %u of %u, %u shown, %u dropped, %lu.%02lu fps; us avg/max: decode %lu/%lu, "
-                "convert %lu/%lu, upload %lu/%lu, present %lu/%lu",
+        Sys_Log("movie: frame %u of %u, %u shown, %u dropped, %lu.%02lu fps; us avg/max: read %lu/%lu (%u reads), "
+                "decode %lu/%lu, convert %lu/%lu, upload %lu/%lu, present %lu/%lu",
                 (unsigned)(movie->frame < movie->info.frames ? movie->frame + 1 : movie->info.frames),
                 (unsigned)movie->info.frames, (unsigned)movie->presented, (unsigned)movie->dropped,
-                fpsHundredths / 100, fpsHundredths % 100, AverageUs(movie->decode), MaxUs(movie->decode),
+                fpsHundredths / 100, fpsHundredths % 100, AverageUs(movie->read), MaxUs(movie->read),
+                (unsigned)movie->read.count, AverageUs(movie->decode), MaxUs(movie->decode),
                 AverageUs(movie->convert), MaxUs(movie->convert), AverageUs(movie->upload), MaxUs(movie->upload),
                 AverageUs(movie->present), MaxUs(movie->present));
         Release(movie);

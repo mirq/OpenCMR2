@@ -15,6 +15,7 @@
 #include "port/d3d_light.h"
 #include "port/gfx.h"
 #include "render/minigl/gfx_minigl_movie.h"
+#include "render/gfx_stream.h"
 #include "port/sys.h"
 #include "platform/amiga/amiga_sys.h"
 #if defined(OPENCMR2_WARPOS)
@@ -5373,6 +5374,11 @@ extern "C" int GfxMiniGL_UploadRows(GfxTexture *texture, const uint8_t *rgba, in
     }
     glBindTexture(GL_TEXTURE_2D, texture->glId);
     s_glCache.boundTex[unit] = texture->glId;
+#if GFXSTREAM_BGRA
+    const GLenum format = MGL_UBYTE_BGRA;
+#else
+    const GLenum format = GL_RGBA;
+#endif
     // Tightly packed rows: MiniGL then stores the caller's rows directly, with
     // no conversion buffer.
     glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
@@ -5382,12 +5388,12 @@ extern "C" int GfxMiniGL_UploadRows(GfxTexture *texture, const uint8_t *rgba, in
                      GL_RGBA, GL_UNSIGNED_BYTE, blank);
         free(blank);
         // The first upload stores the whole frame, whatever the row range.
-        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, texture->width, texture->height, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, texture->width, texture->height, format, GL_UNSIGNED_BYTE, rgba);
     } else if (texture->streamFresh) {
         // A reused GL name: replace the older frame it holds.
-        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, texture->width, texture->height, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, texture->width, texture->height, format, GL_UNSIGNED_BYTE, rgba);
     } else {
-        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, y0, texture->width, rows, GL_RGBA, GL_UNSIGNED_BYTE,
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, y0, texture->width, rows, format, GL_UNSIGNED_BYTE,
                         rgba + (size_t)y0 * (size_t)texture->width * 4);
     }
     texture->streamFresh = 0;
