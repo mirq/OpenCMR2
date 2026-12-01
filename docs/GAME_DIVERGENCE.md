@@ -17,6 +17,9 @@ the existing `port/` interfaces. A `game/` edit is an exception:
 4. it carries a `// PORT: AMIGA ...` comment with the reason;
 5. it is listed below with a re-apply procedure.
 
+MiniGL diagnostics and its frame meter use the existing file-load and
+renderer boundaries; they require no additional changes to `game/`.
+
 | File | Function / site | Why the port interface is insufficient | Guard / condition | Re-apply after sync |
 | --- | --- | --- | --- | --- |
 | `game/SceneNode.cpp`, `game/Race.cpp` | `Scene_LoadLighting`, `Scene_InitLighting` | `.tre` zone/item/mesh counts were read without a member bound; the seven lighting allocations were unchecked; shadow triangle texture slots indexed the item array unchecked. | Pass the `.tre` member size; `SceneLightingDisk_Decode` (`src/port/scene_lighting_disk.cpp`) validates zone headers, item arrays, mesh headers and payload against it and rejects NULL allocations; bound the texture/item index in `game/`; `// PORT: AMIGA` comments. | Re-apply the size parameter and checks. |

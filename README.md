@@ -82,6 +82,8 @@ cube_faces_per_frame = 1
 | --- | --- |
 | `fullscreen` | `1` opens a screen, `0` a window on Workbench. |
 | `renderer` | `minigl` (default) or `gles2`. `gles2` needs ogles2.library; the game falls back to MiniGL when GLES2 cannot start. |
+| `frame_meter` | MiniGL only: `1` shows FPS and average frame time in milliseconds in the top-left corner; default `0`. |
+| `render_log` | MiniGL diagnostics in `opencmr2.log`: `0` off (default), `1` model reads, failed texture uploads and GL errors, `2` also every texture upload, every GL error after a draw and the driver's limits. See [MiniGL diagnostics](docs/AMIGA_PORT.md#minigl-diagnostics). |
 | `cube_faces_per_frame` | GLES2 only: how many faces (1-6) of the car's reflection map are redrawn each frame. `6` is the original behaviour and is slow. |
 
 Network settings (`[net]`) and how to host or join a race are described in

@@ -160,6 +160,47 @@ The binary holds two renderers behind one `Gfx_*` API (`src/port/gfx.h`):
 first call. When `gles2` cannot start (no ogles2.library, too old, or no
 32-bit screen) the game logs why and uses MiniGL.
 
+#### MiniGL diagnostics
+
+To investigate missing car geometry or visual corruption on classic MiniGL,
+add these keys under the existing `[video]` section of `opencmr2.ini`:
+
+```ini
+render_log = 1
+frame_meter = 1
+frame_stats = 1
+```
+
+`render_log = 1` reports standalone C3D reads, rejected mesh indices, texture
+conversion and GL upload errors, and pending GL errors before present.
+`render_log = 2` also logs every texture upload with its size, format and
+result, each texture a draw found without a GL image and drew
+untextured (the "missing texture" a player sees), every GL error a draw left
+behind with the primitive, vertex count, bound texture and blend state (the
+first 200), and at start the driver's `GL_MAX_TEXTURE_SIZE` and extension
+list. Level 0, the default, adds no work to the frame.
+The summary comes every 120 frames. Its texture size is an estimate of the
+uncompressed RGBA level-0 data behind live GL texture names, including bump
+luminance textures. It can include uploads the driver rejected and excludes
+framebuffers and driver allocations. It does not measure VRAM residency or
+free VRAM. `GL_OUT_OF_MEMORY` (`0x505`) is evidence that a GL operation ran out
+of memory; the absence of GL errors does not rule out a Warp3D driver issue.
+
+A texture that cannot be uploaded (no memory for its RGBA copy, or the GL
+rejects the image) is logged once, drawn untextured and tried again once a
+second. The classic MiniGL does not report every refused
+texture as a GL error, so a texture can be missing there without a log line.
+
+`frame_meter` shows the rate of presents and mean time between them, updated
+roughly twice per second. It draws untextured geometry and needs no texture
+memory. `frame_stats = 1` also logs frame timing about every 480 frames.
+
+On WarpOS, capture the affected stage with the usual settings first. Then
+repeat it with `batch_sort = 0` to isolate the sorted buckets and their CPU
+culling. If corruption persists, repeat with `batch = 0` to also bypass the
+immediate-mode batching. Keep the car, stage, camera and graphics detail the
+same when comparing the captures.
+
 ### Audio output
 
 AHI receives one finished stereo stream. All voices, the music and movie sound

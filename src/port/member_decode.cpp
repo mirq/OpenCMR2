@@ -128,6 +128,16 @@ extern "C" int FileDecode_InPlace(const char *name, void *data, DWORD size)
 {
     if (name == NULL || data == NULL)
         return 1;
+#if defined(__amigaos__) || defined(OPENCMR2_WARPOS)
+    // Standalone car meshes pass here after the read. Validation and scene
+    // construction still happen at the C3D load site.
+    static const bool logModels = Sys_GetOption("video.render_log", 0) != 0;
+    static unsigned modelsLogged;
+    if (logModels && modelsLogged < 64 && HasExtension(name, ".c3d")) {
+        ++modelsLogged;
+        Sys_Log("gfx: render log: C3D file read: %s (%u bytes)", name, (unsigned)size);
+    }
+#endif
     for (const auto &file : kFiles) {
         if (!HasExtension(name, file.extension))
             continue;

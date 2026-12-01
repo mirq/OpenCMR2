@@ -78,6 +78,18 @@ struct GfxTexture {
     int lumValid;
     float lumScale;
     float lumOffset;
+    // Set after a failed upload (no memory for the conversion, or the GL
+    // rejected the image); dirty stays set and UploadTexture tries again
+    // once kUploadRetryMs has passed.
+    int uploadFailed;
+    uint32_t uploadRetryAt;
+    // render_log only: set by the first successful upload, and which reads
+    // or writes of the CPU copy after it were logged (kTouch* bits).
+    int uploadedOnce;
+    unsigned touchLogged;
+    // render_log: whether a draw that found this texture without a GL image
+    // was logged.
+    int missingLogged;
     // PORT: AMIGA: every top-level texture is on this list so a context
     // rebuild (windowed resolution change, window/fullscreen switch) can drop
     // the old context's GL names and re-upload from the CPU copy.
@@ -105,6 +117,8 @@ enum { kMaxBlockVertices = 256 };
 // index must stay below 16384 because the array pipeline transforms by
 // absolute index.
 enum { kArrayMaxIndex = 16384, kArrayFastVertexLimit = 1024 };
+// How long a texture whose upload failed waits before the next try.
+enum { kUploadRetryMs = 1000 };
 
 struct CapabilityPolicy {
     int probed;
@@ -607,6 +621,7 @@ void ForgetLiveTextureNames(void)
         t->lumGlId = 0;
         t->lumValid = 0;
         t->samplerValid = 0;
+        t->uploadFailed = 0;
         if (t->data != NULL)
             t->dirty = 1;
         else
@@ -648,6 +663,175 @@ int s_ambientSource = GFX_MCS_MATERIAL;
 int s_emissiveSource = GFX_MCS_MATERIAL;
 
 int s_colourLogEnabled;     // video.colour_log, see ColourLogEndFrame
+int s_renderLogEnabled;
+// video.render_log = 2: every texture upload and every GL error after a draw
+// is logged, beyond the detail budget of level 1.
+int s_renderLogVerbose;
+unsigned s_drawErrorLogs;
+unsigned s_renderLogDetails;
+unsigned s_renderLogFrames;
+unsigned s_textureUploadAttempts;
+unsigned s_textureUploadFailures;
+unsigned s_renderErrorFrames;
+bool s_frameMeterEnabled;
+uint32_t s_meterStart;
+unsigned s_meterFrames;
+bool s_meterStarted;
+char s_meterText[32];
+void DrawFrameMeter(void);
+
+// Share the detail budget across uploads and frame errors. The periodic
+// summary continues to count failures after the budget runs out.
+bool TakeRenderLogDetail(void)
+{
+    if (s_renderLogDetails >= 32)
+        return false;
+    ++s_renderLogDetails;
+    return true;
+}
+
+// render_log: the kinds of access to a texture's CPU copy after its first
+// successful upload, logged once per texture and kind.
+enum {
+    kTouchLock = 1u,      // Gfx_LockTexture (the game reads or edits the pixels)
+    kTouchCopyFrom = 2u,  // Gfx_CopyTexture source
+    kTouchCopyTo = 4u,    // Gfx_CopyTexture destination
+    kTouchBump = 8u       // bump luminance rebuilt from the copy
+};
+
+void NoteTouchAfterUpload(GfxTexture *texture, unsigned kind, const char *what)
+{
+    if (!s_renderLogEnabled || !texture->uploadedOnce || (texture->touchLogged & kind) != 0)
+        return;
+    texture->touchLogged |= kind;
+    Sys_Log("gfx: render log: CPU copy used after upload: %s, texture %dx%d format=%d flags=0x%lx bytes=%lu",
+            what, texture->width, texture->height, texture->format, (unsigned long)texture->flags,
+            (unsigned long)texture->dataSize);
+}
+
+// Whether the CPU copy could go once the texture is uploaded: none of the
+// renderer's own later reads (bump luminance, menu-dot copies) or the game's
+// flagged CPU-side and render textures need it. Touches after upload by the
+// game are what the census checks against this rule.
+bool CopyReleaseCandidate(const GfxTexture *t)
+{
+    const uint32_t keep = GFX_TEXTURE_STAGING | GFX_TEXTURE_DYNAMIC | GFX_TEXTURE_RENDER_TARGET |
+                          GFX_TEXTURE_CUBE | GFX_TEXTURE_MENU_DOT | GFX_TEXTURE_VECTOR_ICON |
+                          GFX_TEXTURE_DISTANCE_FIELD;
+    return t->parent == NULL && t->data != NULL && (t->flags & keep) == 0 &&
+           t->format != GFX_FORMAT_BUMP_DUDVL && t->replacement == NULL;
+}
+
+// render_log: how much memory the textures' CPU copies hold, by format, and
+// how much of it the release rule would give back. The heap serves requests
+// above 512 KB with a system block of their own, which goes back to the
+// system when freed; smaller ones share 2 MB chunks (amiga_malloc.c).
+void LogTextureCopyCensus(void)
+{
+    enum { kOwnBlockBytes = 512u * 1024u, kFormats = 5 };
+    static const char *const names[kFormats] = { "BGRX8", "BGRA8", "BC1", "BC3", "bump" };
+    uint64_t formatBytes[kFormats] = {};
+    uint64_t total = 0, own = 0, candidate = 0, candidateOwn = 0, touched = 0;
+    unsigned copies = 0, candidates = 0, touchedCount = 0;
+    for (const GfxTexture *t = s_liveTextures; t != NULL; t = t->liveNext) {
+        if (t->data == NULL)
+            continue;
+        ++copies;
+        total += t->dataSize;
+        const int f = t->format - GFX_FORMAT_BGRX8;
+        if (f >= 0 && f < kFormats)
+            formatBytes[f] += t->dataSize;
+        if (t->dataSize >= kOwnBlockBytes)
+            own += t->dataSize;
+        if (!t->uploadedOnce || !CopyReleaseCandidate(t))
+            continue;
+        ++candidates;
+        candidate += t->dataSize;
+        if (t->dataSize >= kOwnBlockBytes)
+            candidateOwn += t->dataSize;
+        if (t->touchLogged != 0) {
+            ++touchedCount;
+            touched += t->dataSize;
+        }
+    }
+    char byFormat[160];
+    size_t used = 0;
+    for (int f = 0; f < kFormats && used < sizeof(byFormat); ++f) {
+        const int n = snprintf(byFormat + used, sizeof(byFormat) - used, "%s%s=%lu", f > 0 ? " " : "",
+                               names[f], (unsigned long)(formatBytes[f] / 1024u));
+        if (n < 0)
+            break;
+        used += (size_t)n;
+    }
+    Sys_Log("gfx: render log: CPU texture copies=%u %lu KiB (%s KiB), own heap blocks %lu KiB; "
+            "uploaded release candidates=%u %lu KiB, own blocks %lu KiB, used after upload=%u %lu KiB",
+            copies, (unsigned long)(total / 1024u), byFormat, (unsigned long)(own / 1024u), candidates,
+            (unsigned long)(candidate / 1024u), (unsigned long)(candidateOwn / 1024u), touchedCount,
+            (unsigned long)(touched / 1024u));
+}
+
+void LogRenderFrame(void)
+{
+    const GLenum error = glGetError();
+    if (error != GL_NO_ERROR) {
+        ++s_renderErrorFrames;
+        if (TakeRenderLogDetail())
+            Sys_Log("gfx: render log: pending GL error=0x%x before present", (unsigned)error);
+    }
+    if (++s_renderLogFrames < 120)
+        return;
+
+    unsigned names = 0;
+    uint64_t rgbaBytes = 0;
+    for (const GfxTexture *t = s_liveTextures; t != NULL; t = t->liveNext) {
+        if (t->glId != 0) {
+            ++names;
+            const int width = t->glWidth > 0 ? t->glWidth : t->width;
+            const int height = t->glHeight > 0 ? t->glHeight : t->height;
+            rgbaBytes += (uint64_t)width * height * 4u;
+        }
+        if (t->lumGlId != 0) {
+            ++names;
+            rgbaBytes += (uint64_t)t->width * t->height * 4u;
+        }
+    }
+    Sys_Log("gfx: render log: 120 frames: upload attempts=%u failed=%u pending GL error frames=%u; "
+            "live texture names=%u RGBA level-0 estimate=%lu KiB",
+            s_textureUploadAttempts, s_textureUploadFailures, s_renderErrorFrames,
+            names, (unsigned long)(rgbaBytes / 1024u));
+    s_renderLogFrames = s_renderErrorFrames = s_textureUploadAttempts = s_textureUploadFailures = 0;
+    LogTextureCopyCensus();
+}
+
+void LogTextureUpload(const GfxTexture &texture, unsigned name, const char *step, GLenum error,
+                      GLenum pending)
+{
+    ++s_textureUploadAttempts;
+    if (step != NULL)
+        ++s_textureUploadFailures;
+    const bool interesting = step != NULL || pending != GL_NO_ERROR;
+    if (!(s_renderLogVerbose || (interesting && TakeRenderLogDetail())))
+        return;
+    Sys_Log("gfx: render log: texture %dx%d format=%d flags=0x%lx bytes=%lu name=%u "
+            "step=%s GL error=0x%x prior GL error=0x%x",
+            texture.width, texture.height, texture.format, (unsigned long)texture.flags,
+            (unsigned long)texture.dataSize, name, step != NULL ? step : "uploaded",
+            (unsigned)error, (unsigned)pending);
+}
+
+// A draw found this texture without a GL image (its upload failed or is
+// waiting for a retry) and drew untextured: the missing texture a player sees.
+void NoteUntextured(GfxTexture *texture)
+{
+    if (!s_renderLogEnabled || texture == NULL || texture->missingLogged)
+        return;
+    texture->missingLogged = 1;
+    if (s_renderLogVerbose || TakeRenderLogDetail())
+        Sys_Log("gfx: render log: drawn untextured: %dx%d format=%d flags=0x%lx upload failed=%d dirty=%d",
+                texture->width, texture->height, texture->format, (unsigned long)texture->flags,
+                texture->uploadFailed, texture->dirty);
+}
+
 // Set while a draw comes from a GfxVertexBuffer, whose positions are stable
 // across frames, so its bounding sphere can be cached (see DrawWorldSphere).
 int s_drawFromVertexBuffer;
@@ -1115,6 +1299,15 @@ void ProbeCapabilities(void)
             version != NULL ? version : "?");
     Sys_Log("AMIGA: M3.2 policy: RTT/cubemap=disabled(neutral) ADDSIGNED->%s SUBTRACT->SELECTARG1 BUMPENVMAP->MODULATE",
             s_caps.hasAdd ? "ADD" : "MODULATE");
+    if (s_renderLogEnabled) {
+        GLint maxTexture = 0;
+        glGetIntegerv(GL_MAX_TEXTURE_SIZE, &maxTexture);
+        (void)glGetError();
+        Sys_Log("gfx: render log: driver GL_MAX_TEXTURE_SIZE=%d (0 or odd: the driver does not report it)",
+                (int)maxTexture);
+        const char *list = (const char *)glGetString(GL_EXTENSIONS);
+        Sys_Log("gfx: render log: GL_EXTENSIONS: %s", list != NULL ? list : "(none)");
+    }
 }
 
 bool MulSize(uint32_t a, uint32_t b, uint32_t *out)
@@ -1300,6 +1493,22 @@ int CreateContext(int width, int height, int fullscreen)
     Sys_Log("gfx: draw batching %s", s_batching ? "on" : "off");
 #endif
     s_colourLogEnabled = Sys_GetOption("video.colour_log", 0) != 0;
+    const int renderLogLevel = Sys_GetOption("video.render_log", 0);
+    s_renderLogEnabled = renderLogLevel > 0;
+    s_renderLogVerbose = renderLogLevel > 1;
+    s_drawErrorLogs = 0;
+    s_renderLogDetails = s_renderLogFrames = s_renderErrorFrames = 0;
+    s_textureUploadAttempts = s_textureUploadFailures = 0;
+    s_frameMeterEnabled = Sys_GetOption("video.frame_meter", 0) != 0;
+    s_meterStarted = false;
+    s_meterText[0] = '\0';
+    if (s_renderLogEnabled) {
+        Sys_Log("gfx: render log level %d: client_arrays=%d", renderLogLevel, s_clientArraysRequested);
+#if defined(OPENCMR2_WARPOS)
+        Sys_Log("gfx: render log: batch=%d sort=%d sort_blended=%d batch_arrays=%d cpu_cull=%d cpu_clip=%d",
+                s_batching, s_batchSort, s_batchSortBlended, s_batchArrays, s_cpuCull, s_cpuClip);
+#endif
+    }
     s_debugLightMask = (uint32_t)Sys_GetOption("video.light_mask", 0xff) & 0xffu;
     s_cpuLightsEnabled = Sys_GetOption("video.cpu_lights", 1) != 0;
     s_multiTextureCpuLight = Sys_GetOption("video.mt_cpu_light", 1) != 0;
@@ -1619,6 +1828,10 @@ void Gfx_PresentBody(int vsync)
         s_diag.frames++;
     if (s_colourLogEnabled)
         ColourLogEndFrame();
+    if (s_renderLogEnabled)
+        LogRenderFrame();
+    if (s_frameMeterEnabled)
+        DrawFrameMeter();
     s_tlScreenActive = 0;
 #if !defined(OPENCMR2_WARPOS)
     if (s_locked) {
@@ -2321,8 +2534,10 @@ static void ReapplyStageSampler(int stage)
             UploadTexture(texture);
         texId = texture->glId;
     }
-    if (texId == 0)
+    if (texId == 0) {
+        NoteUntextured(texture);
         return;
+    }
     if (s_glCache.boundTex[stage] != texId) {
         glBindTexture(GL_TEXTURE_2D, texId);
         s_glCache.boundTex[stage] = texId;
@@ -3654,6 +3869,7 @@ int Apply3DTextureStages(void)
         }
 
         if (texId == 0) {
+            NoteUntextured(drawn);
             if (s_glCache.texEnabled[stage] != 0) {
                 glDisable(GL_TEXTURE_2D);
                 s_glCache.texEnabled[stage] = 0;
@@ -4615,6 +4831,9 @@ bool ValidateIndices(const uint16_t *indices, uint32_t indexCount, uint32_t vert
     s_diag.indicesValidated += indexCount;
     for (uint32_t i = 0; i < indexCount; ++i) {
         if (indices[i] >= vertexCount) {
+            if (s_renderLogEnabled && TakeRenderLogDetail())
+                Sys_Log("gfx: render log: draw rejected: index[%u]=%u, vertices=%u indices=%u",
+                        (unsigned)i, (unsigned)indices[i], (unsigned)vertexCount, (unsigned)indexCount);
             LogDegradationOnce(DEGRADE_LOG_BAD_INDEX,
                                "AMIGA: mesh index out of range; draw skipped");
             return false;
@@ -4834,6 +5053,7 @@ void SyncStage0ForTL(void)
         }
     }
     if (texId == 0) {
+        NoteUntextured(texture);
         if (s_glCache.texEnabled[0] != 0) {
             glDisable(GL_TEXTURE_2D);
             s_glCache.texEnabled[0] = 0;
@@ -4938,6 +5158,101 @@ void BeginTLDraw(void)
     s_diag.matrixModeSwitches++;
 }
 
+// render_log = 2: the GL error a draw left behind, with what it drew.
+void LogDrawError(const char *kind, int primitive, uint32_t count)
+{
+    if (!s_renderLogVerbose)
+        return;
+    const GLenum error = glGetError();
+    if (error == GL_NO_ERROR)
+        return;
+    ++s_renderErrorFrames;
+    if (s_drawErrorLogs >= 200)
+        return;
+    ++s_drawErrorLogs;
+    const GfxTexture *t = s_boundTexture;
+    Sys_Log("gfx: render log: GL error 0x%x after %s draw: primitive=%d count=%lu texture=%dx%d name=%u "
+            "blend=%d alpha_test=%d",
+            (unsigned)error, kind, primitive, (unsigned long)count, t != NULL ? t->width : 0,
+            t != NULL ? t->height : 0, t != NULL ? t->glId : 0u, s_alphaBlend, s_alphaTest);
+}
+
+void EmitMeterRect(int x, int y, int w, int h)
+{
+    glVertex3f(x, y, 0);
+    glVertex3f(x + w, y, 0);
+    glVertex3f(x + w, y + h, 0);
+    glVertex3f(x, y, 0);
+    glVertex3f(x + w, y + h, 0);
+    glVertex3f(x, y + h, 0);
+}
+
+void DrawFrameMeter(void)
+{
+    const uint32_t now = Sys_GetTicks();
+    if (!s_meterStarted) {
+        s_meterStarted = true;
+        s_meterStart = now;
+        s_meterFrames = 0;
+        return;
+    }
+    ++s_meterFrames;
+    const uint32_t elapsed = now - s_meterStart;
+    if (elapsed >= 500) {
+        const unsigned fps = (unsigned)((1000.0 * s_meterFrames) / elapsed + 0.5);
+        const uint64_t tenths = ((uint64_t)elapsed * 10 + s_meterFrames / 2) / s_meterFrames;
+        snprintf(s_meterText, sizeof(s_meterText), "%u FPS %lu.%u MS",
+                 fps, (unsigned long)(tenths / 10), (unsigned)(tenths % 10));
+        s_meterStart = now;
+        s_meterFrames = 0;
+    }
+    if (s_meterText[0] == '\0' || !EnsureLocked())
+        return;
+
+    // Reuse the TL setup and its GL cache. Restore the game state variables
+    // and the viewport so subsequent draws/clears keep their normal inputs.
+    GfxTexture *const texture = s_boundTexture;
+    const int blend = s_alphaBlend, alphaTest = s_alphaTest;
+    s_boundTexture = NULL;
+    s_alphaBlend = s_alphaTest = 0;
+    BeginTLDraw();
+    s_boundTexture = texture;
+    s_alphaBlend = blend;
+    s_alphaTest = alphaTest;
+    glDisable(GL_SCISSOR_TEST);
+
+    enum { kLeft = 8, kTop = 8, kPixel = 2, kAdvance = 8 };
+    glBegin(GL_TRIANGLES);
+    glColor4ub(0, 0, 0, 255);
+    EmitMeterRect(kLeft - 3, kTop - 3, (int)strlen(s_meterText) * kAdvance + 4, 16);
+    glEnd();
+
+    // Three bits per row, top row first. One block per glyph stays well
+    // within MiniGL's immediate-mode vertex buffer on classic drivers.
+    static const char glyphs[] = "0123456789.FPSM";
+    static const uint16_t pixels[] = {
+        075557, 026227, 071747, 071717, 055711, 074717, 074757, 071111, 075757, 075717,
+        000002, 074644, 075744, 074717, 057555,
+    };
+    int x = kLeft;
+    for (const char *c = s_meterText; *c != '\0'; ++c, x += kAdvance) {
+        const char *glyph = strchr(glyphs, *c);
+        if (glyph == NULL)
+            continue;
+        const uint16_t bits = pixels[glyph - glyphs];
+        glBegin(GL_TRIANGLES);
+        glColor4ub(255, 255, 255, 255);
+        for (int row = 0; row < 5; ++row) {
+            for (int col = 0; col < 3; ++col) {
+                if (bits & (1u << (14 - (row * 3 + col))))
+                    EmitMeterRect(x + col * kPixel, kTop + row * kPixel, kPixel, kPixel);
+            }
+        }
+        glEnd();
+    }
+    ApplyViewport();
+}
+
 } // namespace
 
 extern "C" void Gfx_DrawPrimitiveVB(int primitive, GfxVertexBuffer *buffer, uint32_t firstVertex, uint32_t vertexCount)
@@ -4951,6 +5266,7 @@ extern "C" void Gfx_DrawPrimitiveVB(int primitive, GfxVertexBuffer *buffer, uint
     s_drawFromVertexBuffer = 1;
     Submit3DDraw(primitive, buffer->vertices + firstVertex, clampedCount, NULL, 0);
     s_drawFromVertexBuffer = 0;
+    LogDrawError("3D", primitive, clampedCount);
 }
 
 extern "C" void Gfx_DrawIndexedPrimitiveVB(int primitive, GfxVertexBuffer *buffer, uint32_t firstVertex,
@@ -4967,11 +5283,13 @@ extern "C" void Gfx_DrawIndexedPrimitiveVB(int primitive, GfxVertexBuffer *buffe
     s_drawFromVertexBuffer = 1;
     Submit3DDraw(primitive, buffer->vertices + firstVertex, clampedCount, indices, indexCount);
     s_drawFromVertexBuffer = 0;
+    LogDrawError("3D indexed", primitive, indexCount);
 }
 
 extern "C" void Gfx_DrawPrimitive(int primitive, const GfxVertex *vertices, uint32_t vertexCount)
 {
     Submit3DDraw(primitive, vertices, vertexCount, NULL, 0);
+    LogDrawError("3D", primitive, vertexCount);
 }
 
 extern "C" void Gfx_DrawIndexedPrimitive(int primitive, const GfxVertex *vertices, uint32_t vertexCount,
@@ -4980,6 +5298,7 @@ extern "C" void Gfx_DrawIndexedPrimitive(int primitive, const GfxVertex *vertice
     if (indices == NULL || indexCount == 0)
         return;
     Submit3DDraw(primitive, vertices, vertexCount, indices, indexCount);
+    LogDrawError("3D indexed", primitive, indexCount);
 }
 
 void Gfx_DrawPrimitiveTLBody(int primitive, const GfxTLVertex *vertices, uint32_t vertexCount)
@@ -5002,6 +5321,7 @@ void Gfx_DrawPrimitiveTLBody(int primitive, const GfxTLVertex *vertices, uint32_
 
     BeginTLDraw();
     SubmitTLBlocks(mode, vertices, NULL, vertexCount);
+    LogDrawError("2D", primitive, vertexCount);
 }
 
 #if defined(OPENCMR2_MINIGL_SECTION_TIMING)
@@ -5042,6 +5362,7 @@ void Gfx_DrawIndexedPrimitiveTLBody(int primitive, const GfxTLVertex *vertices, 
 
     BeginTLDraw();
     SubmitTLBlocks(mode, vertices, indices, indexCount);
+    LogDrawError("2D indexed", primitive, indexCount);
 }
 
 #if defined(OPENCMR2_MINIGL_SECTION_TIMING)
@@ -5199,11 +5520,22 @@ void UploadTexture(GfxTexture *texture)
         return;
     if ((texture->flags & GFX_TEXTURE_STAGING) != 0)
         return;
+    // A failed texture is tried again at most once a second: each try may ask
+    // the system for megabytes, which must not happen on every bind.
+    const uint32_t now = Sys_GetTicks();
+    if (texture->uploadFailed && (int32_t)(now - texture->uploadRetryAt) < 0)
+        return;
     if (!EnsureLocked())
         return;
-    if (texture->glId == 0)
+    // Whatever error is pending belongs to earlier calls; read it now so the
+    // upload's own result can be told apart.
+    const GLenum pending = glGetError();
+    const bool created = texture->glId == 0;
+    if (created)
         glGenTextures(1, &texture->glId);
     if (texture->glId == 0) {
+        if (s_renderLogEnabled)
+            LogTextureUpload(*texture, 0, "glGenTextures", glGetError(), pending);
         Sys_Log("gfx: glGenTextures failed for %dx%d", texture->width, texture->height);
         return;
     }
@@ -5211,14 +5543,53 @@ void UploadTexture(GfxTexture *texture)
     glBindTexture(GL_TEXTURE_2D, texture->glId);
     s_glCache.boundTex[unit] = texture->glId;
     ApplyStageSampler(unit, texture, texture->glId);
+    const GLenum setupError = glGetError();
+
+    // A 1024x1024 texture's RGBA copy is 4 MB, which a nearly full memory
+    // may not give: then the upload fails and is retried.
     unsigned char *rgba = TextureToRGBA(texture);
-    if (rgba != NULL) {
+    const unsigned char *source = rgba;
+    GLenum uploadError = GL_NO_ERROR;
+    if (source != NULL) {
         glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
         glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, texture->width, texture->height, 0,
-                     GL_RGBA, GL_UNSIGNED_BYTE, rgba);
-        free(rgba);
+                     GL_RGBA, GL_UNSIGNED_BYTE, source);
+        uploadError = glGetError();
         s_diag.textureUploads++;
     }
+    free(rgba);
+    const char *failedStep = source == NULL ? "RGBA conversion" : uploadError != GL_NO_ERROR ? "glTexImage2D" : NULL;
+    if (s_renderLogEnabled) {
+        const char *step = failedStep != NULL ? failedStep : setupError != GL_NO_ERROR ? "texture setup" : NULL;
+        LogTextureUpload(*texture, texture->glId, step,
+                         uploadError != GL_NO_ERROR ? uploadError : setupError, pending);
+    }
+
+    if (failedStep != NULL) {
+        if (!texture->uploadFailed)
+            Sys_Log("gfx: %dx%d texture (format %d) not uploaded: %s failed (GL error 0x%x); "
+                    "drawn untextured, retried every second",
+                    texture->width, texture->height, texture->format, failedStep, (unsigned)uploadError);
+        // A name without an image must not be drawn with: a new name, or
+        // one whose old image glTexImage2D may already have released, is
+        // deleted so the draws use no texture. A failed conversion leaves
+        // an older image in place.
+        if (created || source != NULL) {
+            glDeleteTextures(1, &texture->glId);
+            texture->glId = 0;
+            texture->samplerValid = 0;
+            s_glCache.boundTex[unit] = ~0u;
+            (void)glGetError();
+        }
+        texture->uploadFailed = 1;
+        texture->uploadRetryAt = now + kUploadRetryMs;
+        return;
+    }
+    if (texture->uploadFailed)
+        Sys_Log("gfx: %dx%d texture (format %d) uploaded on a retry",
+                texture->width, texture->height, texture->format);
+    texture->uploadFailed = 0;
+    texture->uploadedOnce = 1;
     texture->dirty = 0;
     texture->lumValid = 0;
 }
@@ -5233,15 +5604,24 @@ unsigned int EnsureBumpLuminanceTexture(GfxTexture *texture, float scale, float 
     if (texture->lumValid && texture->lumGlId != 0 && texture->lumScale == scale &&
         texture->lumOffset == offset)
         return texture->lumGlId;
+    // A rebuild for a new scale or offset, rather than after an upload.
+    if (texture->lumValid)
+        NoteTouchAfterUpload(texture, kTouchBump, "bump luminance rebuilt");
     const size_t size = (size_t)texture->width * (size_t)texture->height * 4u;
     unsigned char *rgba = (unsigned char *)malloc(size);
-    if (rgba == NULL)
+    if (rgba == NULL) {
+        if (s_renderLogEnabled)
+            LogTextureUpload(*texture, texture->lumGlId, "bump luminance conversion", GL_NO_ERROR, GL_NO_ERROR);
         return 0;
+    }
     BumpLuminance_Build(texture->format, texture->data, (long)texture->pitch, texture->width,
                         texture->height, scale, offset, rgba);
+    const GLenum pending = s_renderLogEnabled ? glGetError() : GL_NO_ERROR;
     if (texture->lumGlId == 0)
         glGenTextures(1, &texture->lumGlId);
     if (texture->lumGlId == 0) {
+        if (s_renderLogEnabled)
+            LogTextureUpload(*texture, 0, "bump luminance glGenTextures", glGetError(), pending);
         free(rgba);
         return 0;
     }
@@ -5251,6 +5631,11 @@ unsigned int EnsureBumpLuminanceTexture(GfxTexture *texture, float scale, float 
     glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, texture->width, texture->height, 0, GL_RGBA,
                  GL_UNSIGNED_BYTE, rgba);
+    if (s_renderLogEnabled) {
+        const GLenum error = glGetError();
+        LogTextureUpload(*texture, texture->lumGlId, error == GL_NO_ERROR ? NULL : "bump luminance upload",
+                         error, pending);
+    }
     free(rgba);
     s_diag.textureUploads++;
     texture->lumValid = 1;
@@ -5491,6 +5876,7 @@ extern "C" int Gfx_LockTexture(GfxTexture *texture, int face, int mip, GfxLocked
     if (texture == NULL || out == NULL || mip != 0 || texture->parent != NULL ||
         texture->data == NULL || texture->pitch <= 0)
         return 0;
+    NoteTouchAfterUpload(texture, kTouchLock, "lock");
     out->pixels = texture->data;
     out->pitch = texture->pitch;
     out->width = (uint32_t)texture->width;
@@ -5567,6 +5953,8 @@ extern "C" void Gfx_CopyTexture(GfxTexture *dst, GfxTexture *src)
         Sys_Log("gfx: copy between textures without CPU storage ignored");
         return;
     }
+    NoteTouchAfterUpload(src, kTouchCopyFrom, "copy source");
+    NoteTouchAfterUpload(dst, kTouchCopyTo, "copy destination");
     if (dst->width == src->width && dst->height == src->height && dst->format == src->format) {
         if (dst->dataSize < src->dataSize) {
             Sys_Log("gfx: copy destination is smaller than the source");
