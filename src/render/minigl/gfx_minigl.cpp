@@ -44,6 +44,21 @@
 // The PPC MiniGL's own structures keep the compiler's layout: outside the block.
 #include <proto/minigl.h>
 
+#if defined(OPENCMR2_WARPOS)
+// The R200 stack's extensions (its include/mgl/gl.h); defined here too so the
+// game also builds on headers without them, and finds them missing at run
+// time. The S3TC values are OpenGL's.
+#ifndef GL_COMPRESSED_RGBA_S3TC_DXT1_EXT
+#define GL_COMPRESSED_RGBA_S3TC_DXT1_EXT 0x83F1
+#endif
+#ifndef GL_COMPRESSED_RGBA_S3TC_DXT5_EXT
+#define GL_COMPRESSED_RGBA_S3TC_DXT5_EXT 0x83F3
+#endif
+#ifndef MGL_TEXTURE_STATIC
+#define MGL_TEXTURE_STATIC 0x7021
+#endif
+#endif
+
 struct GfxTexture {
     int width;
     int height;
@@ -87,6 +102,9 @@ struct GfxTexture {
     // or writes of the CPU copy after it were logged (kTouch* bits).
     int uploadedOnce;
     unsigned touchLogged;
+    // The GL holds this texture's S3TC blocks, not RGBA texels
+    // (GL_MGL_texture_compression_s3tc): dataSize bytes, not 4 per texel.
+    int glCompressed;
     // render_log: whether a draw that found this texture without a GL image
     // was logged.
     int missingLogged;
@@ -135,6 +153,15 @@ struct CapabilityPolicy {
     // library accepts (unit 1 is unproven on MiniGL 29.x).
     int clientArrays;
     int clientArrayUnits;
+    // glTexImage2D takes MGL_UBYTE_BGRA images: BGRA8 textures go up from
+    // their own data, without an RGBA copy (see UploadTexture).
+    int bgraUpload;
+    // GL_MGL_texture_compression_s3tc: DXT1/DXT5 textures go up as their
+    // blocks, sampled as S3TC by the card.
+    int s3tcUpload;
+    // GL_MGL_texture_static: a texture marked MGL_TEXTURE_STATIC keeps no
+    // copy in the MiniGL stack once it is in video memory.
+    int staticTextures;
 };
 
 struct StageState {
@@ -788,7 +815,7 @@ void LogRenderFrame(void)
             ++names;
             const int width = t->glWidth > 0 ? t->glWidth : t->width;
             const int height = t->glHeight > 0 ? t->glHeight : t->height;
-            rgbaBytes += (uint64_t)width * height * 4u;
+            rgbaBytes += t->glCompressed ? (uint64_t)t->dataSize : (uint64_t)width * height * 4u;
         }
         if (t->lumGlId != 0) {
             ++names;
@@ -1204,6 +1231,22 @@ void ClearClientArrays(void)
     SetClientArray(kClientArrayTex0, GL_TEXTURE_COORD_ARRAY, 0);
 }
 
+#if defined(OPENCMR2_WARPOS)
+// Whether the space-separated GL_EXTENSIONS list names this extension.
+bool HasGLExtension(const char *list, const char *name)
+{
+    const size_t length = strlen(name);
+    for (const char *p = list; p != NULL && *p != '\0';) {
+        const char *end = strchr(p, ' ');
+        const size_t wordLength = end != NULL ? (size_t)(end - p) : strlen(p);
+        if (wordLength == length && strncmp(p, name, length) == 0)
+            return true;
+        p = end != NULL ? end + 1 : NULL;
+    }
+    return false;
+}
+#endif
+
 void ProbeCapabilities(void)
 {
     if (s_caps.probed)
@@ -1297,6 +1340,19 @@ void ProbeCapabilities(void)
             vendor != NULL ? vendor : "?",
             renderer != NULL ? renderer : "?",
             version != NULL ? version : "?");
+#if defined(OPENCMR2_WARPOS)
+    // The R200 stack stores BGRA texture rows with a row copy. The classic
+    // MiniGL has no BGRA texture format and fails such an image without a
+    // GL error, so this is chosen by name, not probed.
+    s_caps.bgraUpload = vendor != NULL && strcmp(vendor, "MiniGL_R200") == 0;
+    Sys_Log("gfx: BGRA8 textures uploaded %s", s_caps.bgraUpload ? "directly" : "through an RGBA copy");
+    const char *extensions = (const char *)glGetString(GL_EXTENSIONS);
+    s_caps.s3tcUpload = HasGLExtension(extensions, "GL_MGL_texture_compression_s3tc");
+    s_caps.staticTextures = HasGLExtension(extensions, "GL_MGL_texture_static");
+    Sys_Log("gfx: DXT1/DXT5 textures uploaded %s; MiniGL %s",
+            s_caps.s3tcUpload ? "compressed" : "through an RGBA copy",
+            s_caps.staticTextures ? "keeps no copy of static textures" : "copies every direct texture");
+#endif
     Sys_Log("AMIGA: M3.2 policy: RTT/cubemap=disabled(neutral) ADDSIGNED->%s SUBTRACT->SELECTARG1 BUMPENVMAP->MODULATE",
             s_caps.hasAdd ? "ADD" : "MODULATE");
     if (s_renderLogEnabled) {
@@ -5514,6 +5570,21 @@ unsigned char *TextureToRGBA(const GfxTexture *texture)
     return rgba;
 }
 
+#if defined(OPENCMR2_WARPOS)
+// GL_MGL_texture_compression_s3tc takes level 0 of a power-of-two texture,
+// 16 to 2048 texels wide and 4 to 2048 high.
+bool CompressedUploadEligible(const GfxTexture &texture)
+{
+    if (!s_caps.s3tcUpload || (texture.format != GFX_FORMAT_BC1 && texture.format != GFX_FORMAT_BC3))
+        return false;
+    const int w = texture.width, h = texture.height;
+    if (w < 16 || h < 4 || w > 2048 || h > 2048 || (w & (w - 1)) != 0 || (h & (h - 1)) != 0)
+        return false;
+    const uint32_t blockBytes = texture.format == GFX_FORMAT_BC1 ? 8u : 16u;
+    return (uint64_t)(w / 4) * (uint64_t)(h / 4) * blockBytes <= texture.dataSize;
+}
+#endif
+
 void UploadTexture(GfxTexture *texture)
 {
     if (texture == NULL || texture->parent != NULL || texture->data == NULL)
@@ -5543,17 +5614,60 @@ void UploadTexture(GfxTexture *texture)
     glBindTexture(GL_TEXTURE_2D, texture->glId);
     s_glCache.boundTex[unit] = texture->glId;
     ApplyStageSampler(unit, texture, texture->glId);
+#if defined(OPENCMR2_WARPOS)
+    // The game replaces a texture only whole (this function), so the stack
+    // need not keep a copy of it. Movie frames are updated in rows and keep
+    // theirs (GfxMiniGL_UploadRows).
+    if (created && s_caps.staticTextures)
+        glTexParameteri(GL_TEXTURE_2D, MGL_TEXTURE_STATIC, GL_TRUE);
+#endif
     const GLenum setupError = glGetError();
 
-    // A 1024x1024 texture's RGBA copy is 4 MB, which a nearly full memory
-    // may not give: then the upload fails and is retried.
-    unsigned char *rgba = TextureToRGBA(texture);
-    const unsigned char *source = rgba;
+    // The upload source: the texture's DXT blocks where the stack samples
+    // them, its own BGRA8 rows where it takes them, otherwise an RGBA copy
+    // (TextureToRGBA). The copy of a 1024x1024 texture is 4 MB, which a
+    // nearly full PPC memory could not give.
+    const unsigned char *source = NULL;
+    GLenum sourceFormat = GL_RGBA;
+    unsigned char *rgba = NULL;
     GLenum uploadError = GL_NO_ERROR;
-    if (source != NULL) {
+    texture->glCompressed = 0;
+#if defined(OPENCMR2_WARPOS)
+    if (CompressedUploadEligible(*texture)) {
+        const GLenum format = texture->format == GFX_FORMAT_BC1 ? GL_COMPRESSED_RGBA_S3TC_DXT1_EXT
+                                                                : GL_COMPRESSED_RGBA_S3TC_DXT5_EXT;
+        glTexImage2D(GL_TEXTURE_2D, 0, (GLint)format, texture->width, texture->height, 0, format,
+                     GL_UNSIGNED_BYTE, texture->data);
+        const GLenum error = glGetError();
+        if (error == GL_NO_ERROR) {
+            source = texture->data;
+            texture->glCompressed = 1;
+            s_diag.textureUploads++;
+        } else {
+            static unsigned logged;
+            if (logged < 8) {
+                ++logged;
+                Sys_Log("gfx: %dx%d DXT texture (format %d) refused compressed (GL error 0x%x); "
+                        "uploaded through an RGBA copy",
+                        texture->width, texture->height, texture->format, (unsigned)error);
+            }
+        }
+    }
+    if (source == NULL && s_caps.bgraUpload && texture->format == GFX_FORMAT_BGRA8 &&
+        texture->pitch == (int32_t)texture->width * 4 &&
+        (uint64_t)texture->pitch * (uint64_t)texture->height <= texture->dataSize) {
+        source = texture->data;
+        sourceFormat = MGL_UBYTE_BGRA;
+    }
+#endif
+    if (source == NULL) {
+        rgba = TextureToRGBA(texture);
+        source = rgba;
+    }
+    if (source != NULL && !texture->glCompressed) {
         glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
         glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, texture->width, texture->height, 0,
-                     GL_RGBA, GL_UNSIGNED_BYTE, source);
+                     sourceFormat, GL_UNSIGNED_BYTE, source);
         uploadError = glGetError();
         s_diag.textureUploads++;
     }

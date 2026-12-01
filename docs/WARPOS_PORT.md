@@ -94,7 +94,16 @@ not reset the Radeon.
   system calls (145 ms in all); while driving there is at most one (about
   1 ms) every 480 frames. The heap gives memory back between stages (66 MB
   held in a stage, 33 MB in the menu): the PPC memory region is shared with
-  MiniGL, and the demo stages take it down to well under 1 MB free.
+  MiniGL. With the R200 stack's `GL_MGL_texture_compression_s3tc` and
+  `GL_MGL_texture_static` (MiniGL from 2026-11-30), DXT textures reach the
+  card as their blocks, with no 4 MB RGBA conversion buffer, and MiniGL keeps
+  no copy of a texture once it is in video memory. Measured in Sweden stage 1
+  on the reference A4000 after a cold boot: 29.6 MiB of PPC memory free
+  instead of none, the GL's texture data 16.7 MiB instead of 34.1 MiB, no
+  refused allocation and every texture drawn (before, three large textures
+  stayed untextured), and 22.6 ms per frame at the start line instead of
+  36.0 ms. An older MiniGL
+  lacks the extensions, and the game then uploads as before.
 - **Clock.** The game clock is the PPC time base (`wos_clock.c`), measured
   against `DateStamp`; `ReadEClock` costs about 0.4 ms per read from the PPC.
 - **Not built:** network play (stand-in providers), the GLES2 renderer.

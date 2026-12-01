@@ -188,7 +188,16 @@ of memory; the absence of GL errors does not rule out a Warp3D driver issue.
 
 A texture that cannot be uploaded (no memory for its RGBA copy, or the GL
 rejects the image) is logged once, drawn untextured and tried again once a
-second. The classic MiniGL does not report every refused
+second. On the WarpOS R200 stack, 32-bit textures with alpha are uploaded
+straight from their pixels in BGRA order, without the RGBA copy. Where the
+stack lists `GL_MGL_texture_compression_s3tc`, DXT1/DXT5 textures of at least
+16x4 texels go up as their blocks and the card decodes them; otherwise, and
+on the classic MiniGL, compressed textures need the RGBA copy, because both
+MiniGL stacks take a texture's first image in one piece. Where the stack lists
+`GL_MGL_texture_static`, every texture except movie frames is marked
+`MGL_TEXTURE_STATIC`, and MiniGL keeps no copy of it once it is in video
+memory. The render log's texture size counts a compressed texture at its
+block size. The classic MiniGL does not report every refused
 texture as a GL error, so a texture can be missing there without a log line.
 
 `frame_meter` shows the rate of presents and mean time between them, updated
