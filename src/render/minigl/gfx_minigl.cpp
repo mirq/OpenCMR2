@@ -2084,7 +2084,13 @@ void ApplyViewport(void)
     s_targetViewport.y = s_height - y1;
     s_targetViewport.width = x1 - x0;
     s_targetViewport.height = y1 - y0;
-    glViewport(s_targetViewport.x, s_targetViewport.y, s_targetViewport.width, s_targetViewport.height);
+#if defined(OPENCMR2_WARPOS)
+    // The R200 MiniGL refuses an empty viewport with GL_INVALID_VALUE (OpenGL
+    // accepts it; the game sets one while a stage loads). Skipping the call
+    // leaves the same state; the empty scissor below clips every draw.
+    if (s_targetViewport.width > 0 && s_targetViewport.height > 0)
+#endif
+        glViewport(s_targetViewport.x, s_targetViewport.y, s_targetViewport.width, s_targetViewport.height);
     glScissor(s_targetViewport.x, s_targetViewport.y, s_targetViewport.width, s_targetViewport.height);
     glEnable(GL_SCISSOR_TEST);
     glDepthRange((GLclampd)s_viewport.minZ, (GLclampd)s_viewport.maxZ);
