@@ -1640,11 +1640,13 @@ static void CloseInputState(void)
         s_inputScreen = NULL;
     }
     if (s_inputPort != NULL) {
-        if (s_inputWindow != NULL && s_inputWindow->UserPort == s_inputPort) {
+        // Intuition's own port (see AmigaSys_SetWindow): reply what is still
+        // queued, then IDCMP 0 makes Intuition close it.
+        struct Message *message;
+        while ((message = GetMsg(s_inputPort)) != NULL)
+            ReplyMsg(message);
+        if (s_inputWindow != NULL && s_inputWindow->UserPort == s_inputPort)
             ModifyIDCMP(s_inputWindow, 0);
-            s_inputWindow->UserPort = NULL;
-        }
-        DeleteMsgPort(s_inputPort);
         s_inputPort = NULL;
     }
     ResetKeyState();
@@ -1780,10 +1782,11 @@ extern "C" void AmigaSys_SetWindow(void *window)
     }
     // Fallback: put a port on MiniGL's window if opening our own failed.
     if (s_inputWindow == NULL && base != NULL && base->UserPort == NULL) {
-        s_inputPort = CreateMsgPort();
-        if (s_inputPort != NULL) {
-            base->UserPort = s_inputPort;
-            ModifyIDCMP(base, kInputIDCMP);
+        // Intuition opens the port (its signal in this task) and closes it at
+        // IDCMP 0. A port of our own on MiniGL's window reset the machine when
+        // MiniGL closed the window at exit.
+        if (ModifyIDCMP(base, kInputIDCMP) && base->UserPort != NULL) {
+            s_inputPort = base->UserPort;
             s_inputWindow = base;
             WindowToFront(base);
             ActivateWindow(base);
