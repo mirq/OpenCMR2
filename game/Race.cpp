@@ -4618,16 +4618,17 @@ void Race_UpdateCarRouteAndWrongWayState(int param_1)
                         if (n->callId != -1 &&
                             Race_IsFlag24Clear() != 0 && Car_IsStateC10Set(param_1) == 0) {
                             int ok = 1;
+                            // PORT: AMIGA: prev passes the decoded route after its last node (was a read past the array).
                             if (prev <= 1) {
                                 callId = (BYTE)RallyData_GetAvailableRouteNodeRecord(node)->callId;
-                                prevCallId = (BYTE)RallyData_GetAvailableRouteNodeRecord(prev)->callId;
+                                prevCallId = (unsigned int)prev < RallyData_GetRouteStateValue() ? (BYTE)RallyData_GetAvailableRouteNodeRecord(prev)->callId : 0xff;
                             } else {
                                 n = RallyData_GetAvailableRouteNodeRecord(node - 1);
                                 if (n->callId != -1) {
                                     ok = 0;
                                 } else {
                                     callId = (BYTE)RallyData_GetAvailableRouteNodeRecord(node)->callId;
-                                    prevCallId = (BYTE)RallyData_GetAvailableRouteNodeRecord(prev)->callId;
+                                    prevCallId = (unsigned int)prev < RallyData_GetRouteStateValue() ? (BYTE)RallyData_GetAvailableRouteNodeRecord(prev)->callId : 0xff;
                                 }
                             }
                             if (ok)

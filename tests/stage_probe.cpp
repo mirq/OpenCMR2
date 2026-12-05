@@ -30,6 +30,11 @@
 #include "MeshVertex.h"
 #include "SceneNode.h"
 #include "LightZone.h"
+#include "RaceRecord.h"
+#include "RallyRoute.h"
+
+extern RaceRecord g_raceRecords[8];
+extern int g_unk0x00538a88;
 #define SDL_MAIN_HANDLED
 #include <chrono>
 #include <SDL3/SDL_main.h>
@@ -316,6 +321,22 @@ struct Probe : Diagnostics::TimingObserver {
                 CGame::PromoteCallbackEntryByRule((CallbackStateMachine *)StageUI_GetRaceResultTable(), 0, 0, 2);
                 finishInjected = true;
                 fprintf(stderr, "probe: finish transition requested at tick %u\n", tick + 1);
+            }
+        }
+        // OPENCMR2_PROBE_ROUTE_END_AT_TICK: from that tick, move car 0's route
+        // position one node per tick from just before the last checkpoint (the
+        // finish) into the run-off nodes after it, up to the last decoded node,
+        // as driving over the finish line does.
+        if (const char *endAt = getenv("OPENCMR2_PROBE_ROUTE_END_AT_TICK")) {
+            const unsigned start = unsigned(atoi(endAt));
+            if (tick + 1 >= start && state == 8 && g_routeNodeCount > 4) {
+                int node = g_routeNodeCount - 4 + int(tick + 1 - start);
+                if (node > g_unk0x00538a88 - 1)
+                    node = g_unk0x00538a88 - 1;
+                g_raceRecords[0].routeNodeIndex = node;
+                if (tick + 1 == start)
+                    fprintf(stderr, "probe: route position walks from node %d to %d (checkpoint nodes %d) from tick %u\n",
+                            node, g_unk0x00538a88 - 1, g_routeNodeCount, tick + 1);
             }
         }
         CaptureMemory();

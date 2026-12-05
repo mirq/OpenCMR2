@@ -754,6 +754,11 @@ if(OPENCMR2_BINK_TEST_DATA_DIR)
             ${CMAKE_CURRENT_SOURCE_DIR}/stage_boundary.py --probe $<TARGET_FILE:stage_probe>
             --data ${OPENCMR2_BINK_TEST_DATA_DIR})
         set_tests_properties(stage_entry_boundary PROPERTIES TIMEOUT 120)
+        # The car's route position runs past the finish into the run-off nodes.
+        add_test(NAME route_end COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/route_end.py --probe $<TARGET_FILE:stage_probe>
+            --data ${OPENCMR2_BINK_TEST_DATA_DIR})
+        set_tests_properties(route_end PROPERTIES TIMEOUT 300)
     endif()
     # bink_decoder also checks the changed-macroblock map against cm.bik.
     set_tests_properties(bink_decoder yuv_rgba PROPERTIES

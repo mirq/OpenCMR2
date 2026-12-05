@@ -4439,9 +4439,9 @@ int RallyData_GetRouteStateValue(void)
 // FUNCTION: CMR2 0x00421440
 RallyRouteNode *RallyData_GetAvailableRouteNodeRecord(int index)
 {
-    // PORT: AMIGA: return NULL for an index outside the decoded route.
+    // PORT: AMIGA: NULL only outside the decoded nodes; the run-off nodes after the finish are real.
     if (g_routeNodeCount == 0 || g_routeNodes == NULL ||
-            index < 0 || index >= g_routeNodeCount)
+            index < 0 || index >= g_unk0x00538a88)
         return NULL;
     return g_routeNodes + index;
 }
