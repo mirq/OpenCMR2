@@ -10,6 +10,7 @@
 #include "port/backdrop_fog.h"
 #include "port/bc_decode.h"
 #include "port/bump_luminance.h"
+#include "port/rgba_halve.h"
 #include "port/stage_passthrough.h"
 #include "port/light_range.h"
 #include "port/d3d_light.h"
@@ -148,6 +149,10 @@ struct CapabilityPolicy {
     int hasAdd;
     int hasColorMaterial;
     int hasBlendSubtract;
+    // GL_LIGHTING exists. The classic (Warp3D) MiniGL has no lighting and
+    // ignores glEnable(GL_LIGHTING) without an error: its lit draws then come
+    // out unlit and transparent, so they are lit on the CPU instead.
+    int hasGlLighting;
     // Client arrays: probed once, and only when requested through
     // video.client_arrays. `clientArrayUnits` is how many texcoord arrays the
     // library accepts (unit 1 is unproven on MiniGL 29.x).
@@ -162,6 +167,9 @@ struct CapabilityPolicy {
     // GL_MGL_texture_static: a texture marked MGL_TEXTURE_STATIC keeps no
     // copy in the MiniGL stack once it is in video memory.
     int staticTextures;
+    // Largest texture side the card takes, 0 when unknown. Larger textures
+    // are halved before upload (UploadTexture).
+    int maxTextureSize;
 };
 
 struct StageState {
@@ -1295,6 +1303,13 @@ void ProbeCapabilities(void)
     } else {
         s_caps.hasBlendSubtract = 0;
     }
+
+    // No glGetError here: the classic MiniGL accepts the unknown enable
+    // silently, and only glIsEnabled shows it did nothing.
+    glEnable(GL_LIGHTING);
+    s_caps.hasGlLighting = glIsEnabled(GL_LIGHTING) == GL_TRUE ? 1 : 0;
+    glDisable(GL_LIGHTING);
+    s_glCache.lighting = 0;
     while (glGetError() != GL_NO_ERROR) {}
 
     // Tier selection: Tier 1 when 2+ texture units, GL_ADD, linear fog and
@@ -1328,7 +1343,7 @@ void ProbeCapabilities(void)
     const char *vendor = (const char *)glGetString(GL_VENDOR);
     const char *renderer = (const char *)glGetString(GL_RENDERER);
     const char *version = (const char *)glGetString(GL_VERSION);
-    Sys_Log("AMIGA: MiniGL capability snapshot: tier=%d units=%d modulate=%d add=%d fogLinear=%d alphaTest=%d colorMat=%d revSub=%d vendor=\"%s\" renderer=\"%s\" version=\"%s\"",
+    Sys_Log("AMIGA: MiniGL capability snapshot: tier=%d units=%d modulate=%d add=%d fogLinear=%d alphaTest=%d colorMat=%d revSub=%d lighting=%d vendor=\"%s\" renderer=\"%s\" version=\"%s\"",
             s_caps.tier,
             s_caps.maxTexUnits,
             s_caps.hasModulate,
@@ -1337,9 +1352,22 @@ void ProbeCapabilities(void)
             s_caps.hasAlphaTest,
             s_caps.hasColorMaterial,
             s_caps.hasBlendSubtract,
+            s_caps.hasGlLighting,
             vendor != NULL ? vendor : "?",
             renderer != NULL ? renderer : "?",
             version != NULL ? version : "?");
+    GLint maxTexture = 0;
+    glGetIntegerv(GL_MAX_TEXTURE_SIZE, &maxTexture);
+    (void)glGetError();
+    s_caps.maxTextureSize = maxTexture > 0 ? (int)maxTexture : 0;
+    // MiniGL on Warp3D reports 1024 for a Voodoo 3, whose texture unit takes
+    // 256x256 at most; larger textures upload without a GL error and draw
+    // untextured.
+    if (renderer != NULL && (strstr(renderer, "Voodoo 3") != NULL || strstr(renderer, "Voodoo3") != NULL) &&
+        (s_caps.maxTextureSize == 0 || s_caps.maxTextureSize > 256))
+        s_caps.maxTextureSize = 256;
+    Sys_Log("gfx: driver GL_MAX_TEXTURE_SIZE=%d, textures limited to %d (0: no limit)",
+            (int)maxTexture, s_caps.maxTextureSize);
 #if defined(OPENCMR2_WARPOS)
     // The R200 stack stores BGRA texture rows with a row copy. The classic
     // MiniGL has no BGRA texture format and fails such an image without a
@@ -1356,11 +1384,6 @@ void ProbeCapabilities(void)
     Sys_Log("AMIGA: M3.2 policy: RTT/cubemap=disabled(neutral) ADDSIGNED->%s SUBTRACT->SELECTARG1 BUMPENVMAP->MODULATE",
             s_caps.hasAdd ? "ADD" : "MODULATE");
     if (s_renderLogEnabled) {
-        GLint maxTexture = 0;
-        glGetIntegerv(GL_MAX_TEXTURE_SIZE, &maxTexture);
-        (void)glGetError();
-        Sys_Log("gfx: render log: driver GL_MAX_TEXTURE_SIZE=%d (0 or odd: the driver does not report it)",
-                (int)maxTexture);
         const char *list = (const char *)glGetString(GL_EXTENSIONS);
         Sys_Log("gfx: render log: GL_EXTENSIONS: %s", list != NULL ? list : "(none)");
     }
@@ -5021,7 +5044,8 @@ void Submit3DDrawBody(int primitive, const GfxVertex *vertices, uint32_t vertexC
     // draws are lit.
     const bool lightAll = s_cpuLightAll != 0;
 #else
-    const bool lightAll = false;
+    // A GL without lighting (classic MiniGL) gets every lit draw lit here.
+    const bool lightAll = !s_caps.hasGlLighting;
 #endif
     // Lit on the CPU: the light setup is built here; the vertices are lit
     // either straight into a sorted bucket or, for the immediate path, into
@@ -5576,6 +5600,27 @@ unsigned char *TextureToRGBA(const GfxTexture *texture)
     return rgba;
 }
 
+bool OverTextureLimit(int width, int height)
+{
+    return s_caps.maxTextureSize > 0 && (width > s_caps.maxTextureSize || height > s_caps.maxTextureSize);
+}
+
+// Halves an RGBA copy until the card takes it; texture coordinates are
+// normalised, so the draws need no change.
+void FitTextureLimit(unsigned char *rgba, int *width, int *height)
+{
+    if (!OverTextureLimit(*width, *height))
+        return;
+    static unsigned logged;
+    if (logged < 8) {
+        ++logged;
+        Sys_Log("gfx: %dx%d texture is larger than the card's %d; uploaded halved",
+                *width, *height, s_caps.maxTextureSize);
+    }
+    while (OverTextureLimit(*width, *height))
+        RgbaHalve(rgba, width, height);
+}
+
 #if defined(OPENCMR2_WARPOS)
 // GL_MGL_texture_compression_s3tc takes level 0 of a power-of-two texture,
 // 16 to 2048 texels wide and 4 to 2048 high.
@@ -5639,7 +5684,7 @@ void UploadTexture(GfxTexture *texture)
     GLenum uploadError = GL_NO_ERROR;
     texture->glCompressed = 0;
 #if defined(OPENCMR2_WARPOS)
-    if (CompressedUploadEligible(*texture)) {
+    if (CompressedUploadEligible(*texture) && !OverTextureLimit(texture->width, texture->height)) {
         const GLenum format = texture->format == GFX_FORMAT_BC1 ? GL_COMPRESSED_RGBA_S3TC_DXT1_EXT
                                                                 : GL_COMPRESSED_RGBA_S3TC_DXT5_EXT;
         glTexImage2D(GL_TEXTURE_2D, 0, (GLint)format, texture->width, texture->height, 0, format,
@@ -5660,6 +5705,7 @@ void UploadTexture(GfxTexture *texture)
         }
     }
     if (source == NULL && s_caps.bgraUpload && texture->format == GFX_FORMAT_BGRA8 &&
+        !OverTextureLimit(texture->width, texture->height) &&
         texture->pitch == (int32_t)texture->width * 4 &&
         (uint64_t)texture->pitch * (uint64_t)texture->height <= texture->dataSize) {
         source = texture->data;
@@ -5671,8 +5717,11 @@ void UploadTexture(GfxTexture *texture)
         source = rgba;
     }
     if (source != NULL && !texture->glCompressed) {
+        int width = texture->width, height = texture->height;
+        if (rgba != NULL)
+            FitTextureLimit(rgba, &width, &height);
         glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, texture->width, texture->height, 0,
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, width, height, 0,
                      sourceFormat, GL_UNSIGNED_BYTE, source);
         uploadError = glGetError();
         s_diag.textureUploads++;
@@ -5748,8 +5797,10 @@ unsigned int EnsureBumpLuminanceTexture(GfxTexture *texture, float scale, float 
     const int unit = s_glCache.activeUnit >= 0 && s_glCache.activeUnit < 2 ? s_glCache.activeUnit : 0;
     glBindTexture(GL_TEXTURE_2D, texture->lumGlId);
     s_glCache.boundTex[unit] = texture->lumGlId;
+    int width = texture->width, height = texture->height;
+    FitTextureLimit(rgba, &width, &height);
     glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, texture->width, texture->height, 0, GL_RGBA,
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, width, height, 0, GL_RGBA,
                  GL_UNSIGNED_BYTE, rgba);
     if (s_renderLogEnabled) {
         const GLenum error = glGetError();

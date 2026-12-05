@@ -200,6 +200,12 @@ memory. The render log's texture size counts a compressed texture at its
 block size. The classic MiniGL does not report every refused
 texture as a GL error, so a texture can be missing there without a log line.
 
+The classic MiniGL has no GL lighting and ignores `glEnable(GL_LIGHTING)`
+without an error. The renderer checks it at start with `glIsEnabled` (the
+capability snapshot's `lighting=`); without GL lighting every lit draw is lit
+on the CPU, as the WarpOS build does by default. Before this, lit geometry
+such as the car bodies came out transparent on a Voodoo 3.
+
 `frame_meter` shows the rate of presents and mean time between them, updated
 roughly twice per second. It draws untextured geometry and needs no texture
 memory. `frame_stats = 1` also logs frame timing about every 480 frames.

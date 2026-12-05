@@ -204,3 +204,8 @@ program is quit through its own exit, the close gadget or
 
 - Intro movies play at 5-10 fps with dropped frames.
 - A few audio ring underruns per session.
+- On a Voodoo 3 (MiniGLWOS on Warp3D) textures larger than 256x256, such as
+  the 512 and 1024 car and stage textures, are uploaded halved until they
+  fit: the card takes no more, although MiniGL reports
+  `GL_MAX_TEXTURE_SIZE` 1024 and uploads larger ones without a GL error.
+  Movie frames are not reduced.

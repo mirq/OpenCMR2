@@ -349,6 +349,12 @@ add_executable(bump_luminance_test bump_luminance.cpp)
 target_include_directories(bump_luminance_test PRIVATE ${PROJECT_SOURCE_DIR}/src)
 add_test(NAME bump_luminance COMMAND bump_luminance_test)
 
+# Textures larger than the card takes are halved on the MiniGL backend
+# (Voodoo 3: 256x256).
+add_executable(rgba_halve_test rgba_halve.cpp)
+target_include_directories(rgba_halve_test PRIVATE ${PROJECT_SOURCE_DIR}/src)
+add_test(NAME rgba_halve COMMAND rgba_halve_test)
+
 # A backdrop draw's fog, expressed as GL linear fog on the MiniGL backend, stays
 # the vertex's specular alpha at every eye distance.
 add_executable(backdrop_fog_test backdrop_fog.cpp)
