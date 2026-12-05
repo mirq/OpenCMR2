@@ -1645,9 +1645,13 @@ int CreateContext(int width, int height, int fullscreen)
         // presented while the previous flip is still pending (from about
         // the 12th frame of a light scene, on the reference A4000 with the
         // 2026-11-05 minigl_ppc.dll), and the screen stays empty. The blit
-        // path has no such limit.
-        mglEnableSync(GL_FALSE);
-        mglLockMode(MGL_LOCK_SMART);
+        // path has no such limit. R200 stack only: the Warp3D MiniGLWOS keeps
+        // its default manual lock, as the 68k build does on the same Warp3D.
+        const char *vendor = (const char *)glGetString(GL_VENDOR);
+        if (vendor != NULL && strcmp(vendor, "MiniGL_R200") == 0) {
+            mglEnableSync(GL_FALSE);
+            mglLockMode(MGL_LOCK_SMART);
+        }
 #endif
     } else {
         Sys_Log("gfx: MiniGL %dx%d context ready (window)", width, height);
