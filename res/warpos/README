@@ -1,9 +1,12 @@
-OpenCMR2 for WarpOS (PowerPC)
-=============================
+OpenCMR2 for WarpOS (PowerPC) - 1.0 alpha
+=========================================
 
 A WarpOS port of OpenCMR2, a reimplementation of the engine of Colin McRae
-Rally 2.0, for Amigas with a PowerPC accelerator and a Radeon 9200. It needs
-the original PC game data; none is included.
+Rally 2.0, for Amigas with a PowerPC accelerator and a Radeon 9200 or a
+3dfx Voodoo 3. It needs the original PC game data; none is included.
+
+This is an alpha release: it has been played through on one machine only
+(see Requirements).
 
 Contents
 --------
@@ -16,15 +19,19 @@ Requirements
 ------------
 
   - AmigaOS 3.x with WarpOS (powerpc.library) and a PowerPC accelerator,
-    603e or better. Tested only on an A4000 with a 68060 and an MPC7410;
-    expect a slower frame rate on 603e and 604e boards.
-  - A Radeon 9200 with Radeon9200.chip and Prometheus.card.
-  - The PPC MiniGL R200 stack from its MiniGLWOS-aligned version on
-    (dispatch ABI 5, 840-byte table): minigl_ppc.dll and minigl_ppc_host
-    in the game drawer, minigl.library in LIBS:. Not included.
-    The game is built on the same MiniGL headers as MiniGLWOS (Aminet
-    util/libs/MiniGLWOS_Classic, for Warp3D cards), so it should also run
-    with that minigl_ppc.dll; this is untested.
+    603e or better. Tested only on an A4000 with a 68060, on an MPC7410
+    board and on a Harrier PrPMC PCI card; expect a slower frame rate on
+    603e and 604e boards.
+  - A graphics card and its PPC MiniGL, one of:
+      * Radeon 9200 with Radeon9200.chip and Prometheus.card, and the PPC
+        MiniGL R200 stack from its MiniGLWOS-aligned version on (dispatch
+        ABI 5, 840-byte table): minigl_ppc.dll and minigl_ppc_host in the
+        game drawer, minigl.library in LIBS:.
+      * Voodoo 3 with Picasso96 (3dfxVoodoo.chip), Warp3D 4.2 with its PPC
+        part (Warp3DPPC.library, W3D_AvengerBE_PPC.library), and
+        minigl_ppc.dll from MiniGLWOS_Classic (Aminet util/libs) in the
+        game drawer.
+    Neither MiniGL is included.
   - AHI 4 (no AHI means no sound).
   - The original PC installation of Colin McRae Rally 2.0.
 
@@ -36,19 +43,35 @@ Installing
    its own format, which the PC version cannot read (and the other way
    round). Saved games are kept apart from PC saves.
 2. Copy opencmr2 and OpenCMR2-WOS into that copy, next to the game data,
-   and put minigl_ppc.dll and minigl_ppc_host there too.
+   and put the MiniGL files listed above there too.
 3. Start the game from a Shell in that drawer:
 
      Execute OpenCMR2-WOS
 
-   The script sets the MiniGL stack's options (ENV:MGLPPC_*) and the stack
-   size; starting opencmr2 directly skips them. minigl_ppc.dll starts
-   minigl_ppc_host by itself.
+   The script sets the R200 MiniGL stack's options (ENV:MGLPPC_*) and the
+   stack size; starting opencmr2 directly skips them. The R200
+   minigl_ppc.dll starts minigl_ppc_host by itself.
 
 Settings are in opencmr2.ini in the game drawer, created on the first start.
 The game's own Options, Graphics, Advanced graphics options, draw distance
 trades detail for frame rate (one step lower gives about 66 fps at the start
-of the first Rally Finland stage on the test machine, against 50).
+of the first Rally Finland stage on the Radeon test machine, against 50).
+
+Voodoo 3 notes
+--------------
+
+  - The Voodoo 3 takes textures up to 256x256; larger car and stage
+    textures are drawn at half (or quarter) resolution.
+  - The intro movies need larger textures than the card takes and reset
+    the machine. Rename the FrontEnd/Videos drawer of the game copy (for
+    example to Videos.off); the game then skips the movies.
+  - About 17-21 frames per second on the stages, 30 in the menus, on the
+    test machine (Harrier MPC7410 PCI card).
+  - A PPC card on the PCI bus (such as the Harrier behind a Prometheus
+    FireStorm) must be able to read the Voodoo: with powerpc.library 17.15
+    the first PPC read of the card reset the machine. The test machine used
+    a powerpc.library build that maps the Voodoo's memory cache-inhibited
+    and turns off read-ahead in the Harrier's window to the PCI bus.
 
 Quitting
 --------
