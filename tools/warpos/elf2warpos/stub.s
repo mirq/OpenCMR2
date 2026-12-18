@@ -40,6 +40,7 @@
 
 MEMF_PUBLIC     = 0x00001
 MEMF_PPC        = 0x02000                | SonnetAmiga: memory the PowerPC executes from
+MEMF_LOCAL      = 0x00100                | memory the 68k reaches without the PCI bridge
 MEMF_CLEAR      = 0x10000
 
         .text
@@ -228,9 +229,19 @@ start:
         move.l  62(a3),d0               | tc_SPUpper
         sub.l   58(a3),d0               | tc_SPLower
         cmp.l   v_stack-vars(a5),d0
-        bcc.s   .stackok
+        bcs.s   .swap                   | too small
+        move.l  sp,a1
+        jsr     -534(a6)                | TypeOfMem(sp)
+        andi.l  #MEMF_LOCAL,d0
+        bne.s   .stackok                | big enough, and in the Amiga's own memory
+.swap:
+        | A stack in a PCI card's memory (Sonnet: "ppc memory") is not safe for the
+        | 68k: its return addresses were read back with the top word 0 (jumps to
+        | 0x0000xxxx). Sonnet's AllocMem patch adds MEMF_PPC to MEMF_ANY or
+        | MEMF_PUBLIC requests of a task that loaded a PPC program, so ask for
+        | MEMF_LOCAL alone: the patch passes that through unchanged.
         move.l  v_stack-vars(a5),d0
-        moveq   #0,d1                   | MEMF_ANY
+        move.l  #MEMF_LOCAL,d1
         jsr     -684(a6)                | AllocVec
         move.l  d0,v_newstk-vars(a5)
         beq.s   .stackok                | no memory: run on the stack there is
