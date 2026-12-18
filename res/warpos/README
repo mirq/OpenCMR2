@@ -1,11 +1,11 @@
-OpenCMR2 for WarpOS (PowerPC) - 1.0 alpha
-=========================================
+OpenCMR2 for WarpOS (PowerPC) - 1.0 rc1
+=======================================
 
 A WarpOS port of OpenCMR2, a reimplementation of the engine of Colin McRae
 Rally 2.0, for Amigas with a PowerPC accelerator and a Radeon 9200 or a
 3dfx Voodoo 3. It needs the original PC game data; none is included.
 
-This is an alpha release: it has been played through on one machine only
+This is a release candidate: it has been played through on one machine only
 (see Requirements).
 
 Contents
