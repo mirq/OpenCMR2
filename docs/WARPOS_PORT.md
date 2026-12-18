@@ -192,6 +192,9 @@ program is quit through its own exit, the close gadget or
 
 ## Diagnostics
 
+- `SetEnv OPENCMR2_CAPTURE <n>` while the game runs copies the next 32
+  presented frames from the screen's bitmap to `RAM:cap<n>.raw` (fullscreen;
+  the game slows down for the burst). Off unless the variable is set.
 - `SetEnv OPENCMR2_PCPROF 1` while the game runs starts a PC sampler (the
   7410's performance monitor, one sample about every 100 us) and writes
   `PROGDIR:pcsamp.bin` when 65,536 samples are taken: `"PCS1"`, the count,

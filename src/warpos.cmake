@@ -43,6 +43,7 @@ add_library(opencmr2_platform OBJECT
     platform/amiga/amiga_sys.cpp
     platform/amiga/amiga_platform.cpp
     platform/amiga/amiga_modes.c
+    platform/amiga/amiga_frame_capture.c
     render/minigl/gfx_minigl.cpp
     render/gfx_dispatch_amiga.cpp
     input/input_amiga.cpp

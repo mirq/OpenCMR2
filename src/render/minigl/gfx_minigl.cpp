@@ -23,6 +23,7 @@
 #include "platform/warpos/wos_pcprof.h"
 #endif
 #include "platform/amiga/amiga_modes.h"
+#include "platform/amiga/amiga_frame_capture.h"
 #include "platform/amiga/amiga_minigl_notice.h"
 #include "port/display_modes.h"
 
@@ -2032,6 +2033,9 @@ void Gfx_PresentBody(int vsync)
             s_lastShotCheck = now;
             if (AmigaSys_TakeEnvFlag("OPENCMR2_PCPROF"))
                 WosPcProf_Start();
+            const int capture = AmigaCapture_TakeRequest();
+            if (capture >= 0)
+                AmigaCapture_Begin(mglGetInputWindowHandle(), 32, capture);
             if (AmigaSys_TakeEnvFlag("OPENCMR2_SHOT")) {
                 mglWriteShotPPM((char *)"PROGDIR:shot.ppm");
                 Sys_Log("gfx: frame written to PROGDIR:shot.ppm");
@@ -2045,6 +2049,12 @@ void Gfx_PresentBody(int vsync)
     // the unlock left the screen showing its empty bitmap.
     if (!EnsureLocked())
         return;
+    if (AmigaCapture_Active()) {
+        // The screen still shows the previous frame; once the card is idle
+        // its present blit has finished.
+        glFinish();
+        AmigaCapture_Frame();
+    }
     mglSwitchDisplay();
     mglUnlockDisplay();
     s_locked = 0;
