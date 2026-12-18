@@ -1543,6 +1543,16 @@ void DestroyContext(int displayOpen)
     }
 }
 
+// The screen mode chosen with PICKVIDEOMODE (video.mode_id with its size in
+// opencmr2.ini): its display ID, or 0 when none is stored.
+unsigned long PickedMode(int *width, int *height)
+{
+    const unsigned long id = (unsigned long)Sys_GetOption("video.mode_id", 0);
+    *width = Sys_GetOption("video.mode_width", 0);
+    *height = Sys_GetOption("video.mode_height", 0);
+    return *width > 0 && *height > 0 ? id : 0;
+}
+
 // Creates the context at width x height (MiniGL is open) and its input path.
 int CreateContext(int width, int height, int fullscreen)
 {
@@ -1628,7 +1638,24 @@ int CreateContext(int width, int height, int fullscreen)
         mglChoosePixelDepth(Sys_GetOption("video.depth", 16));
         mglChooseNumberOfBuffers(2);
 #endif
-        s_context = mglCreateContext(0, 0, width, height);
+        // A picked mode is opened by its ID, at its own depth, when the game
+        // asks for its size; any other size is MiniGL's own choice of mode.
+        int pickedWidth = 0;
+        int pickedHeight = 0;
+        const unsigned long pickedId = PickedMode(&pickedWidth, &pickedHeight);
+        if (pickedId != 0 && pickedWidth == width && pickedHeight == height) {
+            GLint openedWidth = 0;
+            GLint openedHeight = 0;
+            s_context = mglCreateContextFromID((GLint)pickedId, &openedWidth, &openedHeight);
+            if (s_context != NULL && (openedWidth != width || openedHeight != height)) {
+                mglDeleteContext();
+                s_context = NULL;
+            }
+            Sys_Log("gfx: screen mode %lx (video.mode_id), %dx%d: %s", pickedId, width, height,
+                    s_context != NULL ? "opened" : "failed, MiniGL chooses the mode");
+        }
+        if (s_context == NULL)
+            s_context = mglCreateContext(0, 0, width, height);
         if (s_context == NULL) {
             Sys_Log("gfx: mglCreateContext %dx%d failed", width, height);
             return 0;
@@ -1728,6 +1755,12 @@ void BuildModeList(void)
 {
     static const int classic[3][2] = { { 640, 480 }, { 800, 600 }, { 1024, 768 } };
     const int windowed = Sys_GetOption("video.fullscreen", 1) == 0;
+    // A picked screen mode is the only fullscreen resolution.
+    if (!windowed && PickedMode(&s_modeList[0].width, &s_modeList[0].height) != 0) {
+        s_modeCount = 1;
+        Sys_Log("gfx: screen mode 0: %dx%d (video.mode_id)", s_modeList[0].width, s_modeList[0].height);
+        return;
+    }
     int n = AmigaModes_ListBGRA32(s_modeList, DISPLAY_MODES_COLLECT_MAX);
 
     if (windowed) {
@@ -1855,10 +1888,16 @@ extern "C" void Gfx_GetDisplayMode(int index, int *width, int *height)
 
 extern "C" void Gfx_GetDefaultDisplayMode(int *width, int *height)
 {
+    int pickedWidth = 640;
+    int pickedHeight = 480;
+    if (Sys_GetOption("video.fullscreen", 1) == 0 || PickedMode(&pickedWidth, &pickedHeight) == 0) {
+        pickedWidth = 640;
+        pickedHeight = 480;
+    }
     if (width != NULL)
-        *width = 640;
+        *width = pickedWidth;
     if (height != NULL)
-        *height = 480;
+        *height = pickedHeight;
 }
 
 extern "C" void Gfx_BeginScene(void)

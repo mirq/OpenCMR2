@@ -1,8 +1,10 @@
 // AmigaOS platform lifecycle: data discovery, user directory and defaults.
 //
 // The executable lives in the installation directory, so PROGDIR: is the data
-// and user directory. There is no SDL and no ASL picker in v1.
+// and user directory. There is no SDL and no ASL picker for the data.
 #include "platform/amiga/amiga_platform.h"
+#include "platform/amiga/amiga_modes.h"
+#include "platform/amiga/amiga_settings.h"
 #include "platform/amiga/amiga_sys.h"
 #include "port/gfx.h"
 #include "port/sys.h"
@@ -93,10 +95,43 @@ int IsGameDataDir(const char *dir)
     return 1;
 }
 
+// PICKVIDEOMODE, as a Shell argument or as a tool type of the program's icon,
+// asks for the fullscreen mode with a screen mode requester and stores it.
+// The renderer opens exactly that mode from then on (video.mode_id).
+int IsPickArgument(const char *argument)
+{
+    return AmigaSettings::Lower(argument) == "pickvideomode";
+}
+
+int PickRequested(int argc, char **argv)
+{
+    for (int i = 1; i < argc; ++i) {
+        if (IsPickArgument(argv[i]))
+            return 1;
+    }
+    return AmigaModes_PickToolType();
+}
+
+void PickVideoMode(void)
+{
+    unsigned long modeId = 0;
+    int width = 0;
+    int height = 0;
+
+    if (!AmigaModes_Request(&modeId, &width, &height))
+        return;   // the stored mode, if any, stays
+    // The ID last: the renderer uses it only with a size.
+    if (!Sys_SetOption("video.mode_width", width) || !Sys_SetOption("video.mode_height", height)
+        || !Sys_SetOption("video.mode_id", (int)modeId))
+        Sys_Log("settings: cannot store the chosen screen mode in opencmr2.ini");
+}
+
 void BuildCommandLine(int argc, char **argv, char *out, size_t size)
 {
     out[0] = '\0';
     for (int i = 1; i < argc; ++i) {
+        if (IsPickArgument(argv[i]))
+            continue;
         const size_t used = strlen(out);
         const size_t length = strlen(argv[i]);
         if (used + (used != 0 ? 1u : 0u) + length + 1 > size)
@@ -123,6 +158,8 @@ extern "C" int AmigaPlatform_Init(int argc, char **argv)
         Sys_Log("settings: cannot create the default opencmr2.ini");
         return 0;
     }
+    if (PickRequested(argc, argv))
+        PickVideoMode();
     Sys_Log("platform: data check");
     if (!IsGameDataDir("PROGDIR:")) {
         Sys_Log("game data: PROGDIR: is not a complete installation");

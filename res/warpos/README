@@ -57,6 +57,20 @@ The game's own Options, Graphics, Advanced graphics options, draw distance
 trades detail for frame rate (one step lower gives about 66 fps at the start
 of the first Rally Finland stage on the Radeon test machine, against 50).
 
+Choosing the screen mode
+------------------------
+
+MiniGL picks the fullscreen mode by size and depth (16 bits). If it finds
+none ("mglCreateContext 640x480 failed" in opencmr2.log), choose one:
+
+     Execute OpenCMR2-WOS PICKVIDEOMODE
+
+A screen mode requester opens; the chosen mode is stored in opencmr2.ini
+(mode_id, mode_width, mode_height under [video]) and used from then on,
+also without the argument. It is then the only fullscreen resolution.
+Remove the three lines to return to the automatic choice. The tool type
+PICKVIDEOMODE in an icon of opencmr2 does the same as the argument.
+
 Voodoo 3 notes
 --------------
 

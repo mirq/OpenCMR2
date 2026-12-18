@@ -86,6 +86,13 @@ cube_faces_per_frame = 1
 | `render_log` | MiniGL diagnostics in `opencmr2.log`: `0` off (default), `1` model reads, failed texture uploads and GL errors, `2` also every texture upload, every GL error after a draw and the driver's limits. See [MiniGL diagnostics](docs/AMIGA_PORT.md#minigl-diagnostics). |
 | `cube_faces_per_frame` | GLES2 only: how many faces (1-6) of the car's reflection map are redrawn each frame. `6` is the original behaviour and is slow. |
 
+To choose the fullscreen screen mode yourself, add the tool type
+`PICKVIDEOMODE` to the game's icon, or start it from a Shell with the
+argument `PICKVIDEOMODE`. A screen mode requester opens at every start while
+the tool type is there; the chosen mode is stored as `mode_id`, `mode_width`
+and `mode_height` and is then the only fullscreen resolution (MiniGL
+renderer). Remove those three lines to return to the automatic choice.
+
 Network settings (`[net]`) and how to host or join a race are described in
 [docs/NETWORK.md](docs/NETWORK.md).
 

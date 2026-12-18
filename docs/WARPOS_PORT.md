@@ -176,7 +176,8 @@ program is quit through its own exit, the close gadget or
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
-| `video.depth` | 16 | Screen depth for the MiniGL context. |
+| `video.depth` | 16 | Screen depth for the MiniGL context, when MiniGL chooses the screen mode. |
+| `video.mode_id`, `video.mode_width`, `video.mode_height` | none | The fullscreen mode chosen with `PICKVIDEOMODE` (see the README): MiniGL opens that display ID, at its own depth, and it is the only fullscreen resolution. Remove the three lines to let MiniGL choose again. |
 | `video.batch` | 1 | Keep consecutive draws in one batch and transform on the CPU. |
 | `video.batch_sort` | 1 | Collect depth-tested draws in per-texture buckets. |
 | `video.batch_sort_blended` | 1 | Also sort blended draws that test and write depth. |

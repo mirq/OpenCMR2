@@ -15,6 +15,16 @@ extern "C" {
  * without cybergraphics.library or such modes. */
 int AmigaModes_ListBGRA32(DisplayModeSize *list, int capacity);
 
+/* 1 when the program's icon (PROGDIR:<program>.info) has the PICKVIDEOMODE
+ * tool type. */
+int AmigaModes_PickToolType(void);
+
+/* The ASL screen mode requester, on the Workbench screen: the modes of at
+ * least 640x480 and 15 bits. Returns 1 with the display ID and size of the
+ * chosen RTG mode; 0 when the requester was cancelled, could not open, or
+ * the mode is not a cybergraphics mode. */
+int AmigaModes_Request(unsigned long *modeId, int *width, int *height);
+
 #ifdef __cplusplus
 }
 #endif
