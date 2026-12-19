@@ -34,8 +34,9 @@ enum {
 
 /* Prepares game port `port` (0 or 1; 0 is the mouse port) for reading:
  * opens lowlevel.library on the first call and sets the port to autosense or
- * forces `type` (CD32 pad detection is not reliable on every pad). Returns 0
- * when the library or the port is not available. */
+ * forces `type` (CD32 pad detection is not reliable on every pad); where the
+ * port refuses that, it is read with autosense. Returns 0 when the library is
+ * missing or the port number is not 0 or 1. */
 int AmigaJoy_Open(int port, int type);
 
 /* The state of the joystick or pad in an opened port, or 0 when it holds

@@ -41,10 +41,11 @@ int AmigaJoy_Open(int port, int type)
     }
     if (LowLevelBase == NULL)
         return 0;
-    if (!SetJoyPortAttrsA((ULONG)port, tags)) {
-        Sys_Log("input: game port %d: SetJoyPortAttrs failed", port);
-        return 0;
-    }
+    /* Refused for the mouse port while input.device owns it (A4000, 3.1);
+     * ReadJoyPort still autosenses there, so read the port anyway, as
+     * Quake 2's in_joy.c does. */
+    if (!SetJoyPortAttrsA((ULONG)port, tags))
+        Sys_Log("input: game port %d: SetJoyPortAttrs refused; reading it with autosense", port);
     s_opened[port] = 1;
     s_lastType[port] = JP_TYPE_NOTAVAIL;
     Sys_Log("input: game port %d open, %s", port,

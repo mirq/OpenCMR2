@@ -308,6 +308,14 @@ add_executable(amiga_input_device_test ${PROJECT_SOURCE_DIR}/tests/amiga/input_d
 target_include_directories(amiga_input_device_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 opencmr2_amiga_stack(amiga_input_device_test)
 
+# Game ports through lowlevel.library: both ports read on the target, the
+# mouse ignored, the ports handed back at the end.
+add_executable(amiga_joyport_test ${PROJECT_SOURCE_DIR}/tests/amiga/joyport_test.c
+    platform/amiga/amiga_joyport.c
+    platform/amiga/amiga_sys.cpp)
+target_include_directories(amiga_joyport_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+opencmr2_amiga_stack(amiga_joyport_test)
+
 add_executable(amiga_sys_settings_test ${PROJECT_SOURCE_DIR}/tests/amiga/sys_settings_test.c
     platform/amiga/amiga_sys.cpp)
 target_include_directories(amiga_sys_settings_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
