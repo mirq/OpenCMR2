@@ -2,7 +2,8 @@
 // truth. It keeps the held-key state current while Sys_PollEvent drains the
 // window port; this layer turns that state into the action interface of
 // port/input.h for the two keyboard players, and exposes the raw keyboard
-// for text entry. There are no joysticks or mice yet.
+// for text entry. A joystick or CD32 pad (lowlevel.library) drives each
+// player with a fixed mapping, next to the keyboard; there is no mouse.
 //
 // The bindings are DirectInput scan codes (INPUT_KEY_* / DIK_*), two per
 // action. They live in "controls.amiga" in the user directory, as one line of
@@ -13,6 +14,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
+#include "platform/amiga/amiga_joyport.h"
 #include "platform/amiga/amiga_keys.h"
 #include "platform/amiga/amiga_sys.h"
 
@@ -60,6 +62,33 @@ const unsigned char DIK_CLEAR_BACKSPACE = 0x0E;
 bool s_clearHeld = false;
 bool s_clearPressed = false;
 int s_shownProfile = -1;
+
+// Each player's game port ([input] joyport and joyport2: 1 the joystick
+// port, 0 the mouse port, -1 none), read once each Input_Update, and which of
+// its bits hold each action: up and down are throttle and brake, so a
+// one-button joystick drives; a CD32 pad adds the other buttons. The mapping
+// is fixed: the keyboard bindings file has no room for pad buttons.
+bool s_joyOpened = false;
+int s_joyPort[INPUT_PLAYERS] = { -1, -1 };
+unsigned s_joyBits[INPUT_PLAYERS];
+const unsigned s_joyActions[INPUT_ACTION_COUNT] = {
+    AMIGA_JOY_LEFT,                       // INPUT_STEER_LEFT
+    AMIGA_JOY_RIGHT,                      // INPUT_STEER_RIGHT
+    AMIGA_JOY_UP,                         // INPUT_THROTTLE
+    AMIGA_JOY_DOWN,                       // INPUT_BRAKE
+    AMIGA_JOY_RED,                        // INPUT_HANDBRAKE
+    AMIGA_JOY_FORWARD,                    // INPUT_SHIFT_UP
+    AMIGA_JOY_REVERSE,                    // INPUT_SHIFT_DOWN
+    AMIGA_JOY_YELLOW,                     // INPUT_CAMERA
+    AMIGA_JOY_GREEN,                      // INPUT_LOOK_BACK
+    AMIGA_JOY_PLAY,                       // INPUT_PAUSE
+    AMIGA_JOY_LEFT,                       // INPUT_MENU_LEFT
+    AMIGA_JOY_RIGHT,                      // INPUT_MENU_RIGHT
+    AMIGA_JOY_UP,                         // INPUT_MENU_UP
+    AMIGA_JOY_DOWN,                       // INPUT_MENU_DOWN
+    AMIGA_JOY_RED,                        // INPUT_MENU_CONFIRM
+    AMIGA_JOY_BLUE,                       // INPUT_MENU_BACK
+};
 
 // Capture of the next key for an action.
 bool s_capturing = false;
@@ -111,6 +140,39 @@ void Load(void)
     memcpy(s_saved, s_bindings, sizeof(s_saved));
 }
 
+// [input] joytype / joytype2: auto (default), pad or joystick.
+int JoyType(const char *name)
+{
+    const char *text = Sys_GetOptionText(name, "auto");
+    if (strcmp(text, "pad") == 0)
+        return AMIGA_JOY_PAD;
+    if (strcmp(text, "joystick") == 0)
+        return AMIGA_JOY_JOYSTICK;
+    if (strcmp(text, "auto") != 0)
+        Sys_Log("input: %s = %s is not auto, pad or joystick; using auto", name, text);
+    return AMIGA_JOY_AUTOSENSE;
+}
+
+void OpenJoyPorts(void)
+{
+    static const char *const portKeys[INPUT_PLAYERS] = { "input.joyport", "input.joyport2" };
+    static const char *const typeKeys[INPUT_PLAYERS] = { "input.joytype", "input.joytype2" };
+    static const int defaults[INPUT_PLAYERS] = { 1, -1 };
+
+    s_joyOpened = true;
+    for (int player = 0; player < INPUT_PLAYERS; player++) {
+        const int port = Sys_GetOption(portKeys[player], defaults[player]);
+        if (port < 0)
+            continue;
+        if (port > 1 || (player == 1 && port == s_joyPort[0])) {
+            Sys_Log("input: %s = %d: not a free game port (0 or 1); ignored", portKeys[player], port);
+            continue;
+        }
+        if (AmigaJoy_Open(port, JoyType(typeKeys[player])))
+            s_joyPort[player] = port;
+    }
+}
+
 bool ActionDown(const Bindings &bindings, int action)
 {
     for (int k = 0; k < KEYS_PER_ACTION; k++) {
@@ -124,6 +186,10 @@ bool ActionDown(const Bindings &bindings, int action)
 extern "C" void Input_Update(void)
 {
     Load();
+    if (!s_joyOpened)
+        OpenJoyPorts();
+    for (int player = 0; player < INPUT_PLAYERS; player++)
+        s_joyBits[player] = s_joyPort[player] >= 0 ? AmigaJoy_Read(s_joyPort[player]) : 0;
     bool clear = AmigaSys_IsKeyDown(DIK_CLEAR_DELETE) || AmigaSys_IsKeyDown(DIK_CLEAR_BACKSPACE);
     s_clearPressed = clear && !s_clearHeld;
     s_clearHeld = clear;
@@ -146,8 +212,11 @@ extern "C" int Input_GetAction(int player, int action)
         return 0;
     if (ActionDown(s_bindings[player], action))
         return INPUT_FULL;
+    if ((s_joyBits[player] & s_joyActions[action]) != 0)
+        return INPUT_FULL;
     // With one local player, player 1 also takes the keys of player 2.
-    if (player == 0 && s_localPlayers == 1 && ActionDown(s_bindings[1], action))
+    if (player == 0 && s_localPlayers == 1
+        && (ActionDown(s_bindings[1], action) || (s_joyBits[1] & s_joyActions[action]) != 0))
         return INPUT_FULL;
     return 0;
 }

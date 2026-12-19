@@ -3,6 +3,7 @@
 // The executable lives in the installation directory, so PROGDIR: is the data
 // and user directory. There is no SDL and no ASL picker for the data.
 #include "platform/amiga/amiga_platform.h"
+#include "platform/amiga/amiga_joyport.h"
 #include "platform/amiga/amiga_modes.h"
 #include "platform/amiga/amiga_settings.h"
 #include "platform/amiga/amiga_sys.h"
@@ -181,6 +182,7 @@ extern "C" void AmigaPlatform_Shutdown(void)
     // The renderer owns the MiniGL context and, in fullscreen mode, the screen
     // that hides Workbench. Tear it down before Intuition itself is closed.
     Gfx_Shutdown();
+    AmigaJoy_Close();
     AmigaSys_Shutdown();
 #if defined(OPENCMR2_WARPOS)
     WosDiag_Remove();

@@ -86,6 +86,19 @@ cube_faces_per_frame = 1
 | `render_log` | MiniGL diagnostics in `opencmr2.log`: `0` off (default), `1` model reads, failed texture uploads and GL errors, `2` also every texture upload, every GL error after a draw and the driver's limits. See [MiniGL diagnostics](docs/AMIGA_PORT.md#minigl-diagnostics). |
 | `cube_faces_per_frame` | GLES2 only: how many faces (1-6) of the car's reflection map are redrawn each frame. `6` is the original behaviour and is slow. |
 
+A joystick or CD32 pad drives a player through lowlevel.library (40 or
+newer), next to the keyboard: left/right steer, up accelerates, down brakes,
+fire (red) is the handbrake and confirms in the menus. A CD32 pad adds: blue
+back, yellow camera, green look back, the shoulder buttons shift up (right)
+and down (left), play pauses. The mapping is fixed. Under `[input]` in
+`opencmr2.ini`:
+
+| Setting | Meaning |
+| --- | --- |
+| `joyport` | Player 1's port: `1` the joystick port (default), `0` the mouse port, `-1` none. |
+| `joyport2` | Player 2's port, the same values; default `-1`. With one player, player 1 also takes it. |
+| `joytype`, `joytype2` | `auto` (default), `pad` or `joystick`: force the type when a CD32 pad is not recognised. |
+
 To choose the fullscreen screen mode yourself, add the tool type
 `PICKVIDEOMODE` to the game's icon, or start it from a Shell with the
 argument `PICKVIDEOMODE`. A screen mode requester opens at every start while

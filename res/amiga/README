@@ -59,8 +59,20 @@ set in its menus.
                         reflection map are redrawn each frame. 6 is the
                         original behaviour and is slow.
 
-The game is played with the keyboard; the mouse is not used. Ctrl-C in the
-Shell, or the window's close gadget, quits like the menu's Quit.
+The game is played with the keyboard, or a joystick or CD32 pad
+(lowlevel.library 40) in the joystick port; the mouse is not used. Ctrl-C in
+the Shell, or the window's close gadget, quits like the menu's Quit.
+
+Joystick and CD32 pad: left/right steer, up accelerates, down brakes,
+fire/red is the handbrake and confirms in the menus. A CD32 pad adds: blue
+back, yellow camera, green look back, right/left shoulder shift up/down,
+play pauses. The mapping is fixed. Under [input] in opencmr2.ini:
+
+  joyport               player 1's port: 1 the joystick port (default),
+                        0 the mouse port, -1 none.
+  joyport2              player 2's port, the same values (default -1).
+  joytype, joytype2     auto (default), pad or joystick: force the type
+                        when a CD32 pad is not recognised.
 
 Problems
 --------

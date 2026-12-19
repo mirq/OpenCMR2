@@ -74,6 +74,7 @@ add_library(opencmr2_platform OBJECT
     platform/amiga/amiga_sys.cpp
     platform/amiga/amiga_platform.cpp
     platform/amiga/amiga_modes.c
+    platform/amiga/amiga_joyport.c
     render/minigl/gfx_minigl.cpp
     render/gfx_dispatch_amiga.cpp
     ${GLES2_RENDERER_SOURCES}
@@ -315,6 +316,7 @@ opencmr2_amiga_stack(amiga_sys_settings_test)
 add_executable(amiga_platform_test ${PROJECT_SOURCE_DIR}/tests/amiga/platform_test.c
     platform/amiga/amiga_platform.cpp
     platform/amiga/amiga_modes.c
+    platform/amiga/amiga_joyport.c
     platform/amiga/amiga_sys.cpp)
 target_include_directories(amiga_platform_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 opencmr2_amiga_stack(amiga_platform_test)
