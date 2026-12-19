@@ -68,7 +68,10 @@ lowlevel.library (40 or newer), next to the keyboard:
   green       look back          right/left shoulder  shift up/down
   play        pause
 
-The mapping is fixed. Under [input] in opencmr2.ini: joyport = 1 (the
+Options, Controls shows a Gamepad page once a pad has been seen: bind its
+buttons there like keys (Escape gives up, Delete clears; dead zone, curve and
+rumble do nothing on these digital pads). The bindings are kept in pad.amiga.
+Under [input] in opencmr2.ini: joyport = 1 (the
 joystick port, default), 0 (the mouse port) or -1 (none); joyport2 the same
 for player 2 (default -1); joytype / joytype2 = auto, pad or joystick to
 force the type when a CD32 pad is not recognised.

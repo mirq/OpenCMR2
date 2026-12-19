@@ -80,6 +80,7 @@ unsigned AmigaJoy_Read(int port)
     }
     if (type != JP_TYPE_JOYSTK && type != JP_TYPE_GAMECTLR)
         return 0;
+    bits = AMIGA_JOY_PRESENT;
     if (state & JPF_JOY_LEFT)
         bits |= AMIGA_JOY_LEFT;
     if (state & JPF_JOY_RIGHT)

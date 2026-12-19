@@ -66,7 +66,10 @@ the Shell, or the window's close gadget, quits like the menu's Quit.
 Joystick and CD32 pad: left/right steer, up accelerates, down brakes,
 fire/red is the handbrake and confirms in the menus. A CD32 pad adds: blue
 back, yellow camera, green look back, right/left shoulder shift up/down,
-play pauses. The mapping is fixed. Under [input] in opencmr2.ini:
+play pauses. Options, Controls shows a Gamepad page once a pad has been
+seen: bind its buttons there like keys (Escape gives up, Delete clears; dead
+zone, curve and rumble do nothing on these digital pads). The bindings are
+kept in pad.amiga. Under [input] in opencmr2.ini:
 
   joyport               player 1's port: 1 the joystick port (default),
                         0 the mouse port, -1 none.

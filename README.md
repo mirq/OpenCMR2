@@ -90,8 +90,11 @@ A joystick or CD32 pad drives a player through lowlevel.library (40 or
 newer), next to the keyboard: left/right steer, up accelerates, down brakes,
 fire (red) is the handbrake and confirms in the menus. A CD32 pad adds: blue
 back, yellow camera, green look back, the shoulder buttons shift up (right)
-and down (left), play pauses. The mapping is fixed. Under `[input]` in
-`opencmr2.ini`:
+and down (left), play pauses. Options, Controls shows a Gamepad page once a
+pad has been seen, where the buttons are bound like keys (Escape gives up,
+Delete clears; the dead zone, curve and rumble settings do nothing on these
+digital pads). The pads share these bindings; they are kept in `pad.amiga`.
+Under `[input]` in `opencmr2.ini`:
 
 | Setting | Meaning |
 | --- | --- |

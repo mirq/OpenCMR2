@@ -3,11 +3,13 @@
 // window port; this layer turns that state into the action interface of
 // port/input.h for the two keyboard players, and exposes the raw keyboard
 // for text entry. A joystick or CD32 pad (lowlevel.library) drives each
-// player with a fixed mapping, next to the keyboard; there is no mouse.
+// player next to the keyboard; there is no mouse.
 //
 // The bindings are DirectInput scan codes (INPUT_KEY_* / DIK_*), two per
 // action. They live in "controls.amiga" in the user directory, as one line of
-// hexadecimal key pairs per keyboard player.
+// hexadecimal key pairs per keyboard player. The pads share one set of
+// bindings, shown as the Gamepad profile once a pad has been seen: one mask
+// of pad buttons per action, on one line of "pad.amiga".
 #include "port/input.h"
 #include "port/sys.h"
 
@@ -64,14 +66,15 @@ bool s_clearPressed = false;
 int s_shownProfile = -1;
 
 // Each player's game port ([input] joyport and joyport2: 1 the joystick
-// port, 0 the mouse port, -1 none), read once each Input_Update, and which of
-// its bits hold each action: up and down are throttle and brake, so a
-// one-button joystick drives; a CD32 pad adds the other buttons. The mapping
-// is fixed: the keyboard bindings file has no room for pad buttons.
+// port, 0 the mouse port, -1 none), read once each Input_Update, and the
+// default pad bindings: up and down are throttle and brake, so a one-button
+// joystick drives; a CD32 pad adds the other buttons.
 bool s_joyOpened = false;
 int s_joyPort[INPUT_PLAYERS] = { -1, -1 };
 unsigned s_joyBits[INPUT_PLAYERS];
-const unsigned s_joyActions[INPUT_ACTION_COUNT] = {
+bool s_padSeen = false;
+const int kPadProfile = INPUT_PLAYERS;
+const unsigned s_padDefaults[INPUT_ACTION_COUNT] = {
     AMIGA_JOY_LEFT,                       // INPUT_STEER_LEFT
     AMIGA_JOY_RIGHT,                      // INPUT_STEER_RIGHT
     AMIGA_JOY_UP,                         // INPUT_THROTTLE
@@ -89,6 +92,13 @@ const unsigned s_joyActions[INPUT_ACTION_COUNT] = {
     AMIGA_JOY_RED,                        // INPUT_MENU_CONFIRM
     AMIGA_JOY_BLUE,                       // INPUT_MENU_BACK
 };
+unsigned s_pad[INPUT_ACTION_COUNT];
+unsigned s_padSaved[INPUT_ACTION_COUNT];
+unsigned s_capturePadBase = 0;
+
+const char *const s_padButtonNames[] = {
+    "Left", "Right", "Up", "Down", "Red", "Blue", "Yellow", "Green", "Right shoulder", "Left shoulder", "Play",
+};
 
 // Capture of the next key for an action.
 bool s_capturing = false;
@@ -97,14 +107,45 @@ int s_captureAction = 0;
 unsigned char s_captureBase[256];
 clock_t s_captureStart = 0;
 
-bool UserPath(char *path, size_t size)
+bool UserPath(char *path, size_t size, const char *name = "controls.amiga")
 {
     const char *dir = AmigaSys_GetUserDir();
     if (dir == NULL || dir[0] == '\0')
         return false;
     size_t length = strlen(dir);
     const char *separator = (dir[length - 1] == ':' || dir[length - 1] == '/') ? "" : "/";
-    return snprintf(path, size, "%s%scontrols.amiga", dir, separator) < (int)size;
+    return snprintf(path, size, "%s%s%s", dir, separator, name) < (int)size;
+}
+
+void LoadPad(void)
+{
+    memcpy(s_pad, s_padDefaults, sizeof(s_pad));
+    char path[512];
+    if (!UserPath(path, sizeof(path), "pad.amiga"))
+        return;
+    FILE *file = fopen(path, "r");
+    if (file == NULL)
+        return;
+    unsigned loaded[INPUT_ACTION_COUNT];
+    bool ok = true;
+    for (int action = 0; action < INPUT_ACTION_COUNT && ok; action++)
+        ok = fscanf(file, "%x", &loaded[action]) == 1 && (loaded[action] & ~(unsigned)AMIGA_JOY_BUTTONS) == 0;
+    fclose(file);
+    if (ok)
+        memcpy(s_pad, loaded, sizeof(s_pad));
+    else
+        Sys_Log("controls: %s is not valid; the default pad bindings are used", path);
+}
+
+bool IsPadProfile(int profile)
+{
+    return profile == kPadProfile && s_padSeen;
+}
+
+// The buttons held on any pad, for the Gamepad profile the pads share.
+unsigned PadButtons(void)
+{
+    return (s_joyBits[0] | s_joyBits[1]) & AMIGA_JOY_BUTTONS;
 }
 
 void Load(void)
@@ -138,6 +179,8 @@ void Load(void)
         }
     }
     memcpy(s_saved, s_bindings, sizeof(s_saved));
+    LoadPad();
+    memcpy(s_padSaved, s_pad, sizeof(s_padSaved));
 }
 
 // [input] joytype / joytype2: auto (default), pad or joystick.
@@ -188,8 +231,11 @@ extern "C" void Input_Update(void)
     Load();
     if (!s_joyOpened)
         OpenJoyPorts();
-    for (int player = 0; player < INPUT_PLAYERS; player++)
+    for (int player = 0; player < INPUT_PLAYERS; player++) {
         s_joyBits[player] = s_joyPort[player] >= 0 ? AmigaJoy_Read(s_joyPort[player]) : 0;
+        if (s_joyBits[player] & AMIGA_JOY_PRESENT)
+            s_padSeen = true;
+    }
     bool clear = AmigaSys_IsKeyDown(DIK_CLEAR_DELETE) || AmigaSys_IsKeyDown(DIK_CLEAR_BACKSPACE);
     s_clearPressed = clear && !s_clearHeld;
     s_clearHeld = clear;
@@ -212,11 +258,11 @@ extern "C" int Input_GetAction(int player, int action)
         return 0;
     if (ActionDown(s_bindings[player], action))
         return INPUT_FULL;
-    if ((s_joyBits[player] & s_joyActions[action]) != 0)
+    if ((s_joyBits[player] & s_pad[action]) != 0)
         return INPUT_FULL;
     // With one local player, player 1 also takes the keys of player 2.
     if (player == 0 && s_localPlayers == 1
-        && (ActionDown(s_bindings[1], action) || (s_joyBits[1] & s_joyActions[action]) != 0))
+        && (ActionDown(s_bindings[1], action) || (s_joyBits[1] & s_pad[action]) != 0))
         return INPUT_FULL;
     return 0;
 }
@@ -286,19 +332,31 @@ extern "C" void Input_SaveBindings(void)
     }
     fclose(file);
     memcpy(s_saved, s_bindings, sizeof(s_saved));
-    s_changed = false;
     s_fileExists = true;
+    if (memcmp(s_pad, s_padSaved, sizeof(s_pad)) != 0 && UserPath(path, sizeof(path), "pad.amiga")) {
+        if (FILE *padFile = fopen(path, "w")) {
+            for (int action = 0; action < INPUT_ACTION_COUNT; action++)
+                fprintf(padFile, "%03x%c", s_pad[action], action + 1 == INPUT_ACTION_COUNT ? '\n' : ' ');
+            fclose(padFile);
+            memcpy(s_padSaved, s_pad, sizeof(s_padSaved));
+        } else {
+            Sys_Log("controls: cannot write %s", path);
+        }
+    }
+    s_changed = false;
 }
 
-// ---- controls pages: the two keyboard players -----------------------------------
+// ---- controls pages: the two keyboard players, then the pads ---------------------
 
 extern "C" int Input_GetProfileCount(void)
 {
-    return INPUT_PLAYERS;
+    return INPUT_PLAYERS + (s_padSeen ? 1 : 0);
 }
 
 extern "C" int Input_GetProfileKind(int profile)
 {
+    if (IsPadProfile(profile))
+        return INPUT_PROFILE_GAMEPAD;
     return profile == 1 ? INPUT_PROFILE_KEYBOARD2 : INPUT_PROFILE_KEYBOARD;
 }
 
@@ -319,7 +377,18 @@ extern "C" void Input_GetBindingText(int profile, int action, char *text, int si
     if (text == NULL || size <= 0)
         return;
     text[0] = '\0';
-    if (profile < 0 || profile >= INPUT_PLAYERS || action < 0 || action >= INPUT_ACTION_COUNT)
+    if (action < 0 || action >= INPUT_ACTION_COUNT)
+        return;
+    if (IsPadProfile(profile)) {
+        for (int bit = 0; bit < (int)(sizeof(s_padButtonNames) / sizeof(s_padButtonNames[0])); bit++) {
+            if ((s_pad[action] & (1u << bit)) == 0)
+                continue;
+            size_t used = strlen(text);
+            snprintf(text + used, (size_t)size - used, "%s%s", used ? " / " : "", s_padButtonNames[bit]);
+        }
+        return;
+    }
+    if (profile < 0 || profile >= INPUT_PLAYERS)
         return;
     for (int k = 0; k < KEYS_PER_ACTION; k++) {
         unsigned char key = s_bindings[profile].key[action][k];
@@ -345,6 +414,11 @@ extern "C" void Input_SetSetting(int profile, int setting, int value)
 extern "C" void Input_RestoreDefaults(int profile)
 {
     Load();
+    if (IsPadProfile(profile)) {
+        memcpy(s_pad, s_padDefaults, sizeof(s_pad));
+        s_changed = true;
+        return;
+    }
     if (profile < 0 || profile >= INPUT_PLAYERS)
         return;
     s_bindings[profile] = s_defaults[profile];
@@ -354,8 +428,10 @@ extern "C" void Input_RestoreDefaults(int profile)
 extern "C" void Input_BeginCapture(int profile, int action)
 {
     Load();
-    s_capturing = profile >= 0 && profile < INPUT_PLAYERS && action >= 0 && action < INPUT_ACTION_COUNT;
+    s_capturing = (IsPadProfile(profile) || (profile >= 0 && profile < INPUT_PLAYERS)) && action >= 0 &&
+                  action < INPUT_ACTION_COUNT;
     s_capturePlayer = profile;
+    s_capturePadBase = PadButtons();
     s_captureAction = action;
     s_captureStart = clock();
     AmigaSys_GetKeyState(s_captureBase);
@@ -367,6 +443,36 @@ extern "C" int Input_UpdateCapture(void)
         return -1;
     unsigned char now[256];
     AmigaSys_GetKeyState(now);
+    if (IsPadProfile(s_capturePlayer)) {
+        // A pad button; Escape gives up, as for a controller elsewhere.
+        const unsigned held = PadButtons();
+        const unsigned pressed = held & ~s_capturePadBase;
+        s_capturePadBase &= held;
+        if (now[INPUT_KEY_ESCAPE] && !s_captureBase[INPUT_KEY_ESCAPE]) {
+            s_capturing = false;
+            return -1;
+        }
+        s_captureBase[INPUT_KEY_ESCAPE] = now[INPUT_KEY_ESCAPE];
+        if (pressed != 0) {
+            const unsigned button = pressed & (0u - pressed);   // the lowest one
+            // A button bound to another driving action trades places with
+            // this action's own.
+            const unsigned previous = s_pad[s_captureAction];
+            for (int other = 0; other < 9; other++) {
+                if (other != s_captureAction && (s_pad[other] & button) != 0)
+                    s_pad[other] = (s_pad[other] & ~button) | previous;
+            }
+            s_pad[s_captureAction] = button;
+            s_changed = true;
+            s_capturing = false;
+            return 1;
+        }
+        if ((clock() - s_captureStart) / CLOCKS_PER_SEC >= 10) {
+            s_capturing = false;
+            return -1;
+        }
+        return 0;
+    }
     for (int key = 1; key < 256; key++) {
         if (!now[key]) {
             s_captureBase[key] = 0;
@@ -403,12 +509,15 @@ extern "C" void Input_ReloadBindings(void)
 {
     Load();
     memcpy(s_bindings, s_saved, sizeof(s_bindings));
+    memcpy(s_pad, s_padSaved, sizeof(s_pad));
     s_changed = false;
 }
 
 extern "C" int Input_GetProfileAction(int profile, int action)
 {
     Load();
+    if (IsPadProfile(profile))
+        return action >= 0 && action < INPUT_ACTION_COUNT && (PadButtons() & s_pad[action]) != 0 ? INPUT_FULL : 0;
     if (profile < 0 || profile >= INPUT_PLAYERS || action < 0 || action >= INPUT_ACTION_COUNT)
         return 0;
     return ActionDown(s_bindings[profile], action) ? INPUT_FULL : 0;
@@ -417,6 +526,13 @@ extern "C" int Input_GetProfileAction(int profile, int action)
 extern "C" void Input_ClearBinding(int profile, int action)
 {
     Load();
+    if (IsPadProfile(profile)) {
+        if (action >= 0 && action < INPUT_ACTION_COUNT && s_pad[action] != 0) {
+            s_pad[action] = 0;
+            s_changed = true;
+        }
+        return;
+    }
     if (profile < 0 || profile >= INPUT_PLAYERS || action < 0 || action >= INPUT_ACTION_COUNT)
         return;
     if (s_bindings[profile].key[action][0] == 0 && s_bindings[profile].key[action][1] == 0)
@@ -438,7 +554,7 @@ extern "C" const char *Input_GetClearButtonName(void)
 
 extern "C" void Input_SetShownProfile(int profile)
 {
-    s_shownProfile = profile < 0 || profile >= INPUT_PLAYERS ? -1 : profile;
+    s_shownProfile = IsPadProfile(profile) || (profile >= 0 && profile < INPUT_PLAYERS) ? profile : -1;
 }
 
 extern "C" BOOL Input_HasForceFeedback(int profile)

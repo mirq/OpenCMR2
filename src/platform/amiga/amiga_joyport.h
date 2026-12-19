@@ -19,7 +19,10 @@ enum {
     AMIGA_JOY_GREEN = 1 << 7,
     AMIGA_JOY_FORWARD = 1 << 8,
     AMIGA_JOY_REVERSE = 1 << 9,
-    AMIGA_JOY_PLAY = 1 << 10
+    AMIGA_JOY_PLAY = 1 << 10,
+    AMIGA_JOY_BUTTONS = (1 << 11) - 1,
+    /* Set whenever the port holds a joystick or pad, pressed or not. */
+    AMIGA_JOY_PRESENT = 1 << 15
 };
 
 /* What AmigaJoy_Open is told the port holds. */
