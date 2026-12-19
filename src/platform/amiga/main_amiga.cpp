@@ -14,7 +14,7 @@
 
 // AmigaOS version string, read by the Version command and installers.
 // "used" keeps it in the executable although nothing references it.
-__attribute__((used)) static const char s_versionTag[] = "$VER: OpenCMR2 1.0 (18.12.2026) rc1";
+__attribute__((used)) static const char s_versionTag[] = "$VER: OpenCMR2 1.0 (19.12.2026) rc2";
 
 // A refused saved game (a PC save, a damaged or newer file): the game logs the
 // name of every ignored file; the player is told once per kind of refusal.
