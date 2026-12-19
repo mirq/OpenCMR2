@@ -2215,8 +2215,10 @@ extern "C" void Sys_Log(const char *format, ...)
     va_start(args, format);
     vsnprintf(line, sizeof(line), format, args);
     va_end(args);
-    fprintf(stderr, "%s\n", line);
-    fflush(stderr);
+    // PORT: AMIGA: the log file only, no echo to the Shell. A console write
+    // while MiniGL holds the display lock hangs the machine on Warp3D (the
+    // console renders on the locked card): on a Voodoo 3 the fullscreen game
+    // froze at its first lock unless started with >NIL:.
     if (!s_logTried) {
         s_logTried = 1;
         char logPath[kNativePathSize];
@@ -2295,7 +2297,7 @@ extern "C" void AmigaSys_Shutdown(void)
     }
     // AmigaOS does not close a process's dos handles at exit; an open log stays
     // locked until reboot (the IoErr 202 fallback in Sys_Log). s_logTried stays
-    // set, so a later Sys_Log (atexit handlers) writes to stderr only.
+    // set, so a later Sys_Log (atexit handlers) is dropped.
     if (s_logHandle != 0) {
         if (!Close(s_logHandle))
             fprintf(stderr, "opencmr2: closing the log failed (IoErr %ld)\n", (long)IoErr());

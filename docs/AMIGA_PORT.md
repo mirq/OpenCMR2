@@ -111,7 +111,8 @@ structure offsets with the 32-bit host reference.
 `src/platform/amiga/` implements the `Sys_*` API: files and paths
 (`PROGDIR:` is both the data and the user directory), settings in
 `PROGDIR:opencmr2.ini`, timing through `timer.device`, the log
-(`PROGDIR:opencmr2.log` and stderr), requesters, the stack (libnix
+(`PROGDIR:opencmr2.log` only: a console write while MiniGL holds the display
+lock hangs Warp3D cards), requesters, the stack (libnix
 `swapstack.o` switches to a 2 MB stack at startup) and display-mode lists from
 the display database.
 
